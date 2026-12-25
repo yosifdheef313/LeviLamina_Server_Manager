@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"levilamina-server-manager/backend/levilamina"
 	"levilamina-server-manager/backend/lip"
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 )
 
 type ServerManager struct {
@@ -234,10 +234,9 @@ func (sm *ServerManager) ImportExistingServer(serverPath string) (*models.Server
 	return &server, nil
 }
 
-// OpenFolder reveals the server folder in Windows Explorer
+// OpenFolder reveals the server folder in the system file manager
 func (sm *ServerManager) OpenFolder(folderPath string) error {
-	cmd := exec.Command("explorer.exe", folderPath)
-	return cmd.Start()
+	return platform.OpenFolder(folderPath)
 }
 
 // SetActiveWorld changes the active level-name in server.properties and updates the server record

@@ -1195,6 +1195,87 @@ export namespace models {
 		    return a;
 		}
 	}
+	export class PlayitTunnelInfo {
+	    id: string;
+	    displayAddress: string;
+	    destination: string;
+	    isDisabled: boolean;
+	    disabledReason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlayitTunnelInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.displayAddress = source["displayAddress"];
+	        this.destination = source["destination"];
+	        this.isDisabled = source["isDisabled"];
+	        this.disabledReason = source["disabledReason"];
+	    }
+	}
+	export class PlayitStatus {
+	    state: string;
+	    installed: boolean;
+	    hasSecret: boolean;
+	    agentVersion?: string;
+	    accountStatus?: string;
+	    claimUrl?: string;
+	    claimCode?: string;
+	    loginLink?: string;
+	    message?: string;
+	    error?: string;
+	    tunnels: PlayitTunnelInfo[];
+	    bytesIn: number;
+	    bytesOut: number;
+	    activeUdp: number;
+	    activeTcp: number;
+	    updatedAt?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlayitStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.installed = source["installed"];
+	        this.hasSecret = source["hasSecret"];
+	        this.agentVersion = source["agentVersion"];
+	        this.accountStatus = source["accountStatus"];
+	        this.claimUrl = source["claimUrl"];
+	        this.claimCode = source["claimCode"];
+	        this.loginLink = source["loginLink"];
+	        this.message = source["message"];
+	        this.error = source["error"];
+	        this.tunnels = this.convertValues(source["tunnels"], PlayitTunnelInfo);
+	        this.bytesIn = source["bytesIn"];
+	        this.bytesOut = source["bytesOut"];
+	        this.activeUdp = source["activeUdp"];
+	        this.activeTcp = source["activeTcp"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class Server {
 	    id: string;
 	    name: string;

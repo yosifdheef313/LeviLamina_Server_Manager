@@ -517,3 +517,30 @@ export interface JoinHealthReport {
   fixedIssues: string[];
   warnings: string[];
 }
+
+export interface PlayitTunnelInfo {
+  id: string;
+  displayAddress: string;
+  destination: string;
+  isDisabled: boolean;
+  disabledReason?: string;
+}
+
+export interface PlayitStatus {
+  state: 'stopped' | 'downloading' | 'starting' | 'needs_claim' | 'connecting' | 'online' | 'error' | string;
+  installed: boolean;
+  hasSecret: boolean;
+  agentVersion?: string;
+  accountStatus?: string;
+  claimUrl?: string;
+  claimCode?: string;
+  loginLink?: string;
+  message?: string;
+  error?: string;
+  tunnels: PlayitTunnelInfo[];
+  bytesIn: number;
+  bytesOut: number;
+  activeUdp: number;
+  activeTcp: number;
+  updatedAt?: string;
+}

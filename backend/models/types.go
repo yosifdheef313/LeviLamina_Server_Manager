@@ -591,3 +591,32 @@ type JoinHealthReport struct {
 	FixedIssues        []string `json:"fixedIssues"`
 	Warnings           []string `json:"warnings"`
 }
+
+// PlayitTunnelInfo represents a single tunnel reported live by playitd v2+ IPC.
+type PlayitTunnelInfo struct {
+	ID             string `json:"id"`
+	DisplayAddress string `json:"displayAddress"`
+	Destination    string `json:"destination"`
+	IsDisabled     bool   `json:"isDisabled"`
+	DisabledReason string `json:"disabledReason,omitempty"`
+}
+
+// PlayitStatus summarizes the managed Playit.gg UDP tunnel agent state.
+type PlayitStatus struct {
+	State          string             `json:"state"` // "stopped", "downloading", "starting", "needs_claim", "connecting", "online", "error"
+	Installed      bool               `json:"installed"`
+	HasSecret      bool               `json:"hasSecret"`
+	AgentVersion   string             `json:"agentVersion,omitempty"`
+	AccountStatus  string             `json:"accountStatus,omitempty"`
+	ClaimURL       string             `json:"claimUrl,omitempty"`
+	ClaimCode      string             `json:"claimCode,omitempty"`
+	LoginLink      string             `json:"loginLink,omitempty"`
+	Message        string             `json:"message,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	Tunnels        []PlayitTunnelInfo `json:"tunnels"`
+	BytesIn        uint64             `json:"bytesIn"`
+	BytesOut       uint64             `json:"bytesOut"`
+	ActiveUDP      uint32             `json:"activeUdp"`
+	ActiveTCP      uint32             `json:"activeTcp"`
+	UpdatedAt      string             `json:"updatedAt,omitempty"`
+}

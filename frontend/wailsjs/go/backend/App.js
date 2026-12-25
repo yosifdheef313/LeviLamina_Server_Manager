@@ -226,12 +226,24 @@ export function GetNextAvailablePort() {
   return window['go']['backend']['App']['GetNextAvailablePort']();
 }
 
+export function GetPlatform() {
+  return window['go']['backend']['App']['GetPlatform']();
+}
+
 export function GetPlayersOverview(arg1) {
   return window['go']['backend']['App']['GetPlayersOverview'](arg1);
 }
 
+export function GetPlayitStatus() {
+  return window['go']['backend']['App']['GetPlayitStatus']();
+}
+
 export function GetPreference(arg1, arg2) {
   return window['go']['backend']['App']['GetPreference'](arg1, arg2);
+}
+
+export function GetPublicIP() {
+  return window['go']['backend']['App']['GetPublicIP']();
 }
 
 export function GetServer(arg1) {
@@ -410,6 +422,10 @@ export function RescanServer(arg1) {
   return window['go']['backend']['App']['RescanServer'](arg1);
 }
 
+export function ResetPlayitAccount() {
+  return window['go']['backend']['App']['ResetPlayitAccount']();
+}
+
 export function RestartServer(arg1) {
   return window['go']['backend']['App']['RestartServer'](arg1);
 }
@@ -490,12 +506,20 @@ export function Shutdown(arg1) {
   return window['go']['backend']['App']['Shutdown'](arg1);
 }
 
+export function StartPlayitTunnel() {
+  return window['go']['backend']['App']['StartPlayitTunnel']();
+}
+
 export function StartServer(arg1) {
   return window['go']['backend']['App']['StartServer'](arg1);
 }
 
 export function StartXboxDeviceAuth() {
   return window['go']['backend']['App']['StartXboxDeviceAuth']();
+}
+
+export function StopPlayitTunnel() {
+  return window['go']['backend']['App']['StopPlayitTunnel']();
 }
 
 export function StopServer(arg1) {

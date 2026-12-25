@@ -5,59 +5,10 @@ package process
 import (
 	"runtime"
 	"sync"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"levilamina-server-manager/backend/models"
 )
-
-var (
-	modpsapi                 = syscall.NewLazyDLL("psapi.dll")
-	procGetProcessMemoryInfo = modpsapi.NewProc("GetProcessMemoryInfo")
-	modkernel32              = syscall.NewLazyDLL("kernel32.dll")
-	procGetProcessTimes      = modkernel32.NewProc("GetProcessTimes")
-	procGlobalMemoryStatusEx = modkernel32.NewProc("GlobalMemoryStatusEx")
-)
-
-type memoryStatusEx struct {
-	cbSize                  uint32
-	dwMemoryLoad            uint32
-	ullTotalPhys            uint64
-	ullAvailPhys            uint64
-	ullTotalPageFile        uint64
-	ullAvailPageFile        uint64
-	ullTotalVirtual         uint64
-	ullAvailVirtual         uint64
-	ullAvailExtendedVirtual uint64
-}
-
-func getTotalPhysicalMemoryMB() float64 {
-	var ms memoryStatusEx
-	ms.cbSize = uint32(unsafe.Sizeof(ms))
-	ret, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms)))
-	if ret != 0 && ms.ullTotalPhys > 0 {
-		return float64(ms.ullTotalPhys) / (1024.0 * 1024.0)
-	}
-	return 16384.0
-}
-
-const processVMRead = 0x0010
-
-// PROCESS_MEMORY_COUNTERS maps the native Win32 memory counters structure
-// returned by psapi.dll!GetProcessMemoryInfo.
-type PROCESS_MEMORY_COUNTERS struct {
-	CB                         uint32
-	PageFaultCount             uint32
-	PeakWorkingSetSize         uintptr
-	WorkingSetSize             uintptr // Physical RAM actively occupied by BDS (bytes)
-	QuotaPeakPagedPoolUsage    uintptr
-	QuotaPagedPoolUsage        uintptr
-	QuotaPeakNonPagedPoolUsage uintptr
-	QuotaNonPagedPoolUsage     uintptr
-	PagefileUsage              uintptr // Commit charge / virtual memory allocation (bytes)
-	PeakPagefileUsage          uintptr
-}
 
 // ProcessMonitor periodically samples process memory and CPU utilization,
 // smoothing readings and calculating real-time Bedrock engine tick telemetry.
@@ -104,34 +55,7 @@ func (pm *ProcessMonitor) sample() {
 		return
 	}
 
-	hProc, err := syscall.OpenProcess(syscall.PROCESS_QUERY_INFORMATION|processVMRead, false, uint32(pid))
-	if err != nil {
-		return
-	}
-	defer syscall.CloseHandle(hProc)
-
-	// Sample Memory
-	var memMB float64
-	var memCounters PROCESS_MEMORY_COUNTERS
-	memCounters.CB = uint32(unsafe.Sizeof(memCounters))
-	ret, _, _ := procGetProcessMemoryInfo.Call(
-		uintptr(hProc),
-		uintptr(unsafe.Pointer(&memCounters)),
-		uintptr(memCounters.CB),
-	)
-	if ret != 0 {
-		memMB = float64(memCounters.WorkingSetSize) / (1024.0 * 1024.0)
-	}
-
-	// Sample Process CPU times
-	var creationTime, exitTime, kernelTime, userTime syscall.Filetime
-	retTimes, _, _ := procGetProcessTimes.Call(
-		uintptr(hProc),
-		uintptr(unsafe.Pointer(&creationTime)),
-		uintptr(unsafe.Pointer(&exitTime)),
-		uintptr(unsafe.Pointer(&kernelTime)),
-		uintptr(unsafe.Pointer(&userTime)),
-	)
+	memMB, totalCPUTime, hasCPU := sampleProcessStats(pid)
 
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -140,10 +64,7 @@ func (pm *ProcessMonitor) sample() {
 		pm.currentMemMB = memMB
 	}
 
-	if retTimes != 0 {
-		kDuration := time.Duration(int64(kernelTime.HighDateTime)<<32|int64(kernelTime.LowDateTime)) * 100
-		uDuration := time.Duration(int64(userTime.HighDateTime)<<32|int64(userTime.LowDateTime)) * 100
-		totalCPUTime := kDuration + uDuration
+	if hasCPU {
 
 		now := time.Now()
 		if !pm.lastSampleTime.IsZero() {

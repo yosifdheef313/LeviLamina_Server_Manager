@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"levilamina-server-manager/backend/lip"
+	"levilamina-server-manager/backend/platform"
 	"levilamina-server-manager/backend/security"
 )
 
@@ -243,11 +244,23 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		return fmt.Errorf("ERR_LIP_MISSING: failed to install or update mandatory LIP CLI: %w", lipErr)
 	}
 	if lipPath != "" {
-		serverLip := filepath.Join(serverPath, "lip.exe")
+		serverLip := filepath.Join(serverPath, lip.BinaryName())
 		if !strings.EqualFold(filepath.Clean(lipPath), filepath.Clean(serverLip)) {
 			if _, err := os.Stat(serverLip); os.IsNotExist(err) {
 				_ = copyFile(lipPath, serverLip)
+				_ = os.Chmod(serverLip, 0755)
 			}
+		}
+	}
+
+	// On Linux, let LIP v0.41+/v0.50+ initialize `.lip/state.json`, Wine, and VC++ runtime
+	// so `lip run` launches the Windows LeviLamina server seamlessly with zero manual setup.
+	if !platform.IsWindows() {
+		if _, err := os.Stat(filepath.Join(serverPath, ".lip", "state.json")); os.IsNotExist(err) {
+			progress(4, totalSteps, 90, "Preparing managed Wine & LeviLamina runtime via LIP...")
+			installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			_, _ = se.lipClient.RunLipCommand(installCtx, serverPath, "install", "--accept-eula", "github.com/LiteLDev/LeviLamina", "-y")
+			cancel()
 		}
 	}
 
@@ -262,8 +275,8 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		}
 	}
 	if !hasMod {
-		progress(4, totalSteps, 90, "Finalizing LeviLamina setup via LIP...")
-		installCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		progress(4, totalSteps, 92, "Finalizing LeviLamina setup via LIP...")
+		installCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		_, _ = se.lipClient.InstallPackage(installCtx, serverPath, "github.com/LiteLDev/LeviLamina")
 		cancel()
 	}

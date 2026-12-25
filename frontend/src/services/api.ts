@@ -39,6 +39,7 @@ import {
   MarketplaceUpdateReport,
   CurseForgeUpdateReport,
   JoinHealthReport,
+  PlayitStatus,
   AppUpdateInfo,
   DiagnosticReport,
   MCPEDLCatalogItem,
@@ -741,7 +742,7 @@ export const Api = {
     if (getBackend()?.GetAppVersion) {
       return await getBackend().GetAppVersion();
     }
-    return '1.2.1';
+    return '1.3.0';
   },
 
   async checkAppUpdate(): Promise<AppUpdateInfo | null> {
@@ -791,6 +792,40 @@ export const Api = {
     if (getBackend()?.InstallVCRedist) {
       await getBackend().InstallVCRedist();
     }
+  },
+
+  // ---------------- Public Access (Playit.gg & Port Forwarding) ----------------
+  async getPlayitStatus(): Promise<PlayitStatus> {
+    if (getBackend()?.GetPlayitStatus) {
+      return await getBackend().GetPlayitStatus();
+    }
+    return { state: 'stopped', installed: false, hasSecret: false, tunnels: [], bytesIn: 0, bytesOut: 0, activeUdp: 0, activeTcp: 0 };
+  },
+
+  async startPlayitTunnel(): Promise<PlayitStatus> {
+    if (getBackend()?.StartPlayitTunnel) {
+      return await getBackend().StartPlayitTunnel();
+    }
+    throw new Error('ERR_TUNNEL_UNAVAILABLE: Backend not available');
+  },
+
+  async stopPlayitTunnel(): Promise<void> {
+    if (getBackend()?.StopPlayitTunnel) {
+      await getBackend().StopPlayitTunnel();
+    }
+  },
+
+  async resetPlayitAccount(): Promise<void> {
+    if (getBackend()?.ResetPlayitAccount) {
+      await getBackend().ResetPlayitAccount();
+    }
+  },
+
+  async getPublicIP(): Promise<string> {
+    if (getBackend()?.GetPublicIP) {
+      return await getBackend().GetPublicIP();
+    }
+    throw new Error('Backend not available');
   },
 
   // ---------------- App Settings Persistence ----------------

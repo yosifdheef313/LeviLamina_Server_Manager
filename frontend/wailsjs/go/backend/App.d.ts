@@ -120,9 +120,15 @@ export function GetModConfig(arg1:string):Promise<Record<string, any>>;
 
 export function GetNextAvailablePort():Promise<number>;
 
+export function GetPlatform():Promise<string>;
+
 export function GetPlayersOverview(arg1:string):Promise<models.PlayersOverview>;
 
+export function GetPlayitStatus():Promise<models.PlayitStatus>;
+
 export function GetPreference(arg1:string,arg2:string):Promise<string>;
+
+export function GetPublicIP():Promise<string>;
 
 export function GetServer(arg1:string):Promise<models.Server>;
 
@@ -212,6 +218,8 @@ export function ReorderWorldPacks(arg1:string,arg2:string,arg3:Array<models.Worl
 
 export function RescanServer(arg1:string):Promise<models.Server>;
 
+export function ResetPlayitAccount():Promise<void>;
+
 export function RestartServer(arg1:string):Promise<void>;
 
 export function RestoreBackup(arg1:string,arg2:string):Promise<void>;
@@ -252,9 +260,13 @@ export function SetServerMemoryLimit(arg1:string,arg2:number):Promise<void>;
 
 export function Shutdown(arg1:context.Context):Promise<void>;
 
+export function StartPlayitTunnel():Promise<models.PlayitStatus>;
+
 export function StartServer(arg1:string):Promise<void>;
 
 export function StartXboxDeviceAuth():Promise<models.DeviceAuthResponse>;
+
+export function StopPlayitTunnel():Promise<void>;
 
 export function StopServer(arg1:string):Promise<void>;
 

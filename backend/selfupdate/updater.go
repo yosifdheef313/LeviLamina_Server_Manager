@@ -20,22 +20,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"levilamina-server-manager/backend/lip"
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 )
 
 const (
 	// CurrentVersion must stay in sync with frontend/package.json and project.nsi.
-	CurrentVersion = "1.2.1"
+	CurrentVersion = "1.3.0"
 	RepoOwner      = "yosifdheef313"
 	RepoName       = "LeviLamina_Server_Manager"
-	ExeAssetName   = "LeviLaminaServerManager.exe"
 
 	FlagApplyUpdate       = "--apply-update"
 	FlagPostUpdateRestart = "--post-update-restart"
@@ -115,10 +111,9 @@ func checkFromURL(ctx context.Context, apiURL string) *models.AppUpdateInfo {
 	info.ReleaseURL = rel.HTMLURL
 	info.PublishedAt = rel.PublishedAt
 
-	// Prefer the standalone .exe asset so NO setup wizard pops up during self-update!
+	// Prefer the standalone platform binary asset so NO setup wizard pops up during self-update!
 	for _, a := range rel.Assets {
-		lower := strings.ToLower(a.Name)
-		if strings.EqualFold(a.Name, ExeAssetName) || (strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "installer") && !strings.Contains(lower, "setup")) {
+		if matchStandaloneAsset(a.Name) {
 			info.AssetName = a.Name
 			info.AssetURL = a.BrowserDownloadURL
 			info.AssetSize = a.Size
@@ -179,7 +174,7 @@ func DownloadAndApply(ctx context.Context, llsmDir string, onProgress func(Progr
 	if err := os.MkdirAll(updDir, 0755); err != nil {
 		return info, fmt.Errorf("ERR_UPDATE_WRITE_FAILED: %w", err)
 	}
-	stagedExe := filepath.Join(updDir, fmt.Sprintf("LeviLaminaServerManager-v%s.exe", info.LatestVersion))
+	stagedExe := filepath.Join(updDir, stagedFilename(info.LatestVersion))
 	partial := stagedExe + ".part"
 	_ = os.Remove(partial)
 
@@ -192,6 +187,7 @@ func DownloadAndApply(ctx context.Context, llsmDir string, onProgress func(Progr
 		_ = os.Remove(partial)
 		return info, fmt.Errorf("ERR_UPDATE_WRITE_FAILED: %w", err)
 	}
+	_ = os.Chmod(stagedExe, 0755)
 
 	onProgress(ProgressEvent{Phase: "restarting", Downloaded: info.AssetSize, Total: info.AssetSize, Percent: 100})
 
@@ -200,10 +196,7 @@ func DownloadAndApply(ctx context.Context, llsmDir string, onProgress func(Progr
 
 	if canWriteDir(filepath.Dir(targetExe)) {
 		cmd := exec.Command(stagedExe, args...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-		}
+		platform.SetHidden(cmd, true)
 		if err := cmd.Start(); err != nil {
 			return info, fmt.Errorf("ERR_UPDATE_RESTART_FAILED: failed to launch updater: %w", err)
 		}
@@ -375,56 +368,4 @@ func replaceFile(stagedExe, targetExe, bakExe string) error {
 		return err
 	}
 	return out.Close()
-}
-
-func waitForPIDExit(pid int, timeout time.Duration) {
-	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(h)
-	_, _ = windows.WaitForSingleObject(h, uint32(timeout.Milliseconds()))
-}
-
-var (
-	shell32           = syscall.NewLazyDLL("shell32.dll")
-	procShellExecuteW = shell32.NewProc("ShellExecuteW")
-)
-
-func runElevated(exePath string, args []string) error {
-	verbPtr, err := syscall.UTF16PtrFromString("runas")
-	if err != nil {
-		return err
-	}
-	filePtr, err := syscall.UTF16PtrFromString(exePath)
-	if err != nil {
-		return err
-	}
-	quoted := make([]string, len(args))
-	for i, a := range args {
-		if strings.ContainsAny(a, " \t\"") {
-			quoted[i] = `"` + strings.ReplaceAll(a, `"`, `\"`) + `"`
-		} else {
-			quoted[i] = a
-		}
-	}
-	argsPtr, err := syscall.UTF16PtrFromString(strings.Join(quoted, " "))
-	if err != nil {
-		return err
-	}
-	ret, _, callErr := procShellExecuteW.Call(
-		0,
-		uintptr(unsafe.Pointer(verbPtr)),
-		uintptr(unsafe.Pointer(filePtr)),
-		uintptr(unsafe.Pointer(argsPtr)),
-		0,
-		0, // SW_HIDE
-	)
-	if ret <= 32 {
-		if callErr != nil && callErr != syscall.Errno(0) {
-			return callErr
-		}
-		return fmt.Errorf("ShellExecuteW failed with code %d", ret)
-	}
-	return nil
 }

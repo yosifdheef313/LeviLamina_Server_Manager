@@ -17,7 +17,7 @@ ManifestDPIAware true
 !define INFO_PROJECTNAME    "LeviLaminaServerManager"
 !define INFO_COMPANYNAME    "yosifdheef313"
 !define INFO_PRODUCTNAME    "LeviLamina Server Manager"
-!define INFO_PRODUCTVERSION "1.2.1"
+!define INFO_PRODUCTVERSION "1.3.0"
 !define INFO_COPYRIGHT      "Copyright 2026 yosifdheef313"
 !define PRODUCT_EXECUTABLE  "LeviLaminaServerManager.exe"
 !define UNINST_KEY_NAME     "LeviLaminaServerManager"
@@ -63,6 +63,9 @@ Var page.MinBtn
 Var page.MinRef
 Var page.LicenseCheck
 Var page.CustomLink
+Var page.WelcomeDirField
+Var page.WelcomeBrowseBtn
+Var page.WelcomeBrowseRef
 
 Var opt.Dialog
 Var opt.BgBmp
@@ -109,6 +112,7 @@ Var optStartup
 
 # Hover state trackers
 Var hov.install
+Var hov.welcomeBrowse
 Var hov.close
 Var hov.min
 Var hov.optNext
@@ -253,6 +257,19 @@ UninstPage custom  un.FinishPage
     SendMessage ${HWND} 0x0030 ${FONT_HANDLE} 1
 !macroend
 
+# Strip classic Win32 borders from an EDIT control so it sits seamlessly inside our rounded BMP input frame
+!macro MakeBorderlessEdit HWND
+    System::Call 'user32::GetWindowLong(i ${HWND}, i -16) i.r8'
+    IntOp $8 $8 & 0xFF7FFFFF ; clear WS_BORDER
+    System::Call 'user32::SetWindowLong(i ${HWND}, i -16, i r8)'
+    System::Call 'user32::GetWindowLong(i ${HWND}, i -20) i.r8'
+    IntOp $8 $8 & 0xFFFFFDFF ; clear WS_EX_CLIENTEDGE
+    System::Call 'user32::SetWindowLong(i ${HWND}, i -20, i r8)'
+    System::Call 'user32::SetWindowPos(i ${HWND}, i 0, i 0, i 0, i 0, i 0, i 0x0027)'
+    SetCtlColors ${HWND} "0F172A" "FFFFFF"
+    !insertmacro SetFont ${HWND} $fnt.Subtitle
+!macroend
+
 # ─── .onInit ──────────────────────────────────────────────────────────────────
 
 Function .onInit
@@ -364,6 +381,21 @@ Function pg.WelcomeTimer
         ${EndIf}
     ${EndIf}
 
+    # WelcomeBrowseBtn
+    ${If} $3 == $page.WelcomeBrowseBtn
+        ${If} $hov.welcomeBrowse != "1"
+            StrCpy $hov.welcomeBrowse "1"
+            ${NSD_FreeImage} $page.WelcomeBrowseRef
+            ${NSD_SetImage} $page.WelcomeBrowseBtn "$PLUGINSDIR\ui_btn_browse_h.bmp" $page.WelcomeBrowseRef
+        ${EndIf}
+    ${Else}
+        ${If} $hov.welcomeBrowse != "0"
+            StrCpy $hov.welcomeBrowse "0"
+            ${NSD_FreeImage} $page.WelcomeBrowseRef
+            ${NSD_SetImage} $page.WelcomeBrowseBtn "$PLUGINSDIR\ui_btn_browse.bmp" $page.WelcomeBrowseRef
+        ${EndIf}
+    ${EndIf}
+
     # CloseBtn
     ${If} $3 == $page.CloseBtn
         ${If} $hov.close != "1"
@@ -411,11 +443,24 @@ Function pg.Welcome
     System::Call 'user32::SetWindowPos(i $page.BgBmp, i 0, i 0, i 0, i ${WIN_W}, i ${WIN_H}, i 0x14)'
     ${NSD_OnClick} $page.BgBmp pg.OnDragWindow
 
-    # ── Quick Install button (270x40, centered: x=202, y=312) ──
-    ${NSD_CreateBitmap} 202 312 270 40 ""
+    # ── Install Location input box (borderless inside rounded card at x=88, y=292, w=380, h=34) ──
+    ${NSD_CreateText} 100 300 358 19 "$INSTDIR"
+    Pop $page.WelcomeDirField
+    !insertmacro MakeBorderlessEdit $page.WelcomeDirField
+    System::Call 'user32::SetWindowPos(i $page.WelcomeDirField, i 0, i 100, i 300, i 358, i 19, i 0x14)'
+
+    # ── Browse button matching theme (110x32 at x=477, y=293) ──
+    ${NSD_CreateBitmap} 477 293 110 32 ""
+    Pop $page.WelcomeBrowseBtn
+    ${NSD_SetImage} $page.WelcomeBrowseBtn "$PLUGINSDIR\ui_btn_browse.bmp" $page.WelcomeBrowseRef
+    System::Call 'user32::SetWindowPos(i $page.WelcomeBrowseBtn, i 0, i 477, i 293, i 110, i 32, i 0x14)'
+    ${NSD_OnClick} $page.WelcomeBrowseBtn pg.OnWelcomeBrowse
+
+    # ── Quick Install button (270x40, centered: x=202, y=354) ──
+    ${NSD_CreateBitmap} 202 354 270 40 ""
     Pop $page.InstallBtn
     ${NSD_SetImage} $page.InstallBtn "$PLUGINSDIR\ui_btn_install.bmp" $page.InstallRef
-    System::Call 'user32::SetWindowPos(i $page.InstallBtn, i 0, i 202, i 312, i 270, i 40, i 0x14)'
+    System::Call 'user32::SetWindowPos(i $page.InstallBtn, i 0, i 202, i 354, i 270, i 40, i 0x14)'
     ${NSD_OnClick} $page.InstallBtn pg.OnQuickInstall
 
     # ── License checkbox (x=35, y=428, w=260, h=24) ──
@@ -451,6 +496,8 @@ Function pg.Welcome
     # Bring interactive controls to top
     System::Call 'user32::BringWindowToTop(i $page.CloseBtn)'
     System::Call 'user32::BringWindowToTop(i $page.MinBtn)'
+    System::Call 'user32::BringWindowToTop(i $page.WelcomeDirField)'
+    System::Call 'user32::BringWindowToTop(i $page.WelcomeBrowseBtn)'
     System::Call 'user32::BringWindowToTop(i $page.InstallBtn)'
     System::Call 'user32::BringWindowToTop(i $page.LicenseCheck)'
     System::Call 'user32::BringWindowToTop(i $page.CustomLink)'
@@ -460,11 +507,13 @@ Function pg.Welcome
     # Hand cursor on interactive controls
     System::Call 'user32::LoadCursor(i 0, i 32649) i.r5'
     System::Call 'user32::SetClassLong(i $page.InstallBtn, i -12, i $5)'
+    System::Call 'user32::SetClassLong(i $page.WelcomeBrowseBtn, i -12, i $5)'
     System::Call 'user32::SetClassLong(i $page.CloseBtn, i -12, i $5)'
     System::Call 'user32::SetClassLong(i $page.MinBtn, i -12, i $5)'
     System::Call 'user32::SetClassLong(i $page.CustomLink, i -12, i $5)'
 
     StrCpy $hov.install "0"
+    StrCpy $hov.welcomeBrowse "0"
     StrCpy $hov.close "0"
     StrCpy $hov.min "0"
 
@@ -473,9 +522,20 @@ Function pg.Welcome
     nsDialogs::Show
     ${NSD_KillTimer} pg.WelcomeTimer
     ${NSD_FreeImage} $page.BgRef
+    ${NSD_FreeImage} $page.WelcomeBrowseRef
     ${NSD_FreeImage} $page.InstallRef
     ${NSD_FreeImage} $page.CloseRef
     ${NSD_FreeImage} $page.MinRef
+FunctionEnd
+
+Function pg.OnWelcomeBrowse
+    ${NSD_GetText} $page.WelcomeDirField $0
+    nsDialogs::SelectFolderDialog "Select Installation Folder" "$0"
+    Pop $0
+    ${If} $0 != error
+        StrCpy $INSTDIR "$0"
+        ${NSD_SetText} $page.WelcomeDirField "$0"
+    ${EndIf}
 FunctionEnd
 
 Function pg.OnQuickInstall
@@ -484,6 +544,10 @@ Function pg.OnQuickInstall
         MessageBox MB_OK|MB_ICONINFORMATION "Please read and accept the License Agreement to continue."
         Return
     ${EndIf}
+    ${NSD_GetText} $page.WelcomeDirField $INSTDIR
+    StrCmp $INSTDIR "" 0 +3
+        MessageBox MB_OK|MB_ICONINFORMATION "Please select an installation folder."
+        Return
     ${NSD_KillTimer} pg.WelcomeTimer
     ${NSD_FreeImage} $page.InstallRef
     ${NSD_SetImage} $page.InstallBtn "$PLUGINSDIR\ui_btn_install_p.bmp" $page.InstallRef
@@ -498,6 +562,10 @@ Function pg.OnCustomInstall
         MessageBox MB_OK|MB_ICONINFORMATION "Please read and accept the License Agreement to continue."
         Return
     ${EndIf}
+    ${NSD_GetText} $page.WelcomeDirField $INSTDIR
+    StrCmp $INSTDIR "" 0 +3
+        MessageBox MB_OK|MB_ICONINFORMATION "Please select an installation folder."
+        Return
     ${NSD_KillTimer} pg.WelcomeTimer
     StrCpy $doCustomInstall "1"
     !insertmacro AdvancePage
@@ -505,6 +573,7 @@ FunctionEnd
 
 Function pg.WelcomeLeave
     ${NSD_KillTimer} pg.WelcomeTimer
+    ${NSD_GetText} $page.WelcomeDirField $INSTDIR
 FunctionEnd
 
 # ─── PAGE 2: Installation Options ─────────────────────────────────────────────
@@ -782,10 +851,10 @@ Function pg.Directory
     System::Call 'user32::SetWindowPos(i $page.BgBmp, i 0, i 0, i 0, i ${WIN_W}, i ${WIN_H}, i 0x14)'
     ${NSD_OnClick} $page.BgBmp pg.OnDragWindow
 
-    ${NSD_CreateText} 85 190 375 32 "$INSTDIR"
+    ${NSD_CreateText} 95 197 360 19 "$INSTDIR"
     Pop $page.DirField
-    SetCtlColors $page.DirField "0F172A" "FFFFFF"
-    System::Call 'user32::SetWindowPos(i $page.DirField, i 0, i 85, i 190, i 375, i 32, i 0x14)'
+    !insertmacro MakeBorderlessEdit $page.DirField
+    System::Call 'user32::SetWindowPos(i $page.DirField, i 0, i 95, i 197, i 360, i 19, i 0x14)'
 
     ${NSD_CreateBitmap} 475 190 110 32 ""
     Pop $page.BrowseBtn

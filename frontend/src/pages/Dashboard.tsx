@@ -32,11 +32,13 @@ import {
   X,
   CheckCircle2,
   Circle,
-  ShieldCheck
+  ShieldCheck,
+  Globe
 } from 'lucide-react';
 import { Api } from '../services/api';
 import { Server, ServerMetrics, ServerStatus } from '../types';
 import { showDialog } from '../components/ModalAlert';
+import { PublicAccessPanel } from '../components/PublicAccessPanel';
 import { useI18n } from '../i18n';
 
 interface DashboardProps {
@@ -369,6 +371,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <span>{diagnosingNetwork ? t('dashboard.diagnosing', 'Fixing...') : t('dashboard.fixJoinIssuesBtn', 'Fix Join & Network Issues')}</span>
               </button>
 
+              {/* Jump to Public Access Panel */}
+              <button
+                type="button"
+                onClick={() => document.getElementById('public-access-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                className="px-3 py-1.5 rounded-xl bg-brand-500/15 hover:bg-brand-500/25 text-brand-400 text-xs font-sans font-semibold border border-brand-500/30 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm cursor-pointer"
+                title="Open Playit.gg tunnel & Port Forwarding options"
+              >
+                <Globe size={13} />
+                <span>Public Access</span>
+              </button>
+
               <span className="text-slate-600 hidden sm:inline">•</span>
               <span className="text-slate-400 font-sans text-xs flex items-center gap-1">
                 {t('activeWorldBadge', 'Active World')}: <strong className="text-slate-100 font-mono bg-dark-850 px-2 py-0.5 rounded border border-dark-750/70">{server.activeWorld}</strong>
@@ -596,6 +609,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Optional Public Access: Playit.gg Tunnel or Manual Port Forwarding */}
+      <PublicAccessPanel
+        server={server}
+        lanIP={serverIPs.lan}
+        onFixNetwork={handleFixJoinIssues}
+        fixingNetwork={diagnosingNetwork}
+      />
 
       {/* TPS / MSPT Notice & Live Console Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 stagger-settle">

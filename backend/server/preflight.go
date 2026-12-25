@@ -6,17 +6,13 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 )
 
 // PreflightEngine performs automated pre-launch diagnostics and auto-repair.
@@ -44,9 +40,13 @@ func (pe *PreflightEngine) RunPreflight(serverPath string, addonSync func(string
 		VCRedistInstalled: checkVCRedist(),
 	}
 
-	// ---------------- 1. Check Visual C++ Redistributable ----------------
+	// ---------------- 1. Check Visual C++ Redistributable (or Wine on Linux) ----------------
 	if !report.VCRedistInstalled {
-		report.Warnings = append(report.Warnings, "Microsoft Visual C++ 2015-2022 Redistributable (x64) was not found in System32. Bedrock Dedicated Server requires this runtime to launch. Download from https://aka.ms/vs/17/release/vc_redist.x64.exe if BDS fails to start.")
+		if platform.IsWindows() {
+			report.Warnings = append(report.Warnings, "Microsoft Visual C++ 2015-2022 Redistributable (x64) was not found in System32. Bedrock Dedicated Server requires this runtime to launch. Download from https://aka.ms/vs/17/release/vc_redist.x64.exe if BDS fails to start.")
+		} else {
+			report.Warnings = append(report.Warnings, "Wine was not found on this Linux system. LeviLamina runs the Windows server under Wine (install 'wine' via your package manager, or run automated setup so LIP installs its managed Wine runtime).")
+		}
 	}
 
 	// ---------------- 2. Check Server Folder Health & OneDrive Lock ----------------
@@ -173,32 +173,11 @@ func (pe *PreflightEngine) RunPreflight(serverPath string, addonSync func(string
 }
 
 func isRunningAsAdmin() bool {
-	token := windows.GetCurrentProcessToken()
-	return token.IsElevated()
-}
-
-func getSystem32Exe(name string) string {
-	sysRoot := os.Getenv("SystemRoot")
-	if sysRoot == "" {
-		sysRoot = `C:\Windows`
-	}
-	candidate := filepath.Join(sysRoot, "System32", name)
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return name
+	return platform.IsElevated()
 }
 
 func checkVCRedist() bool {
-	sysRoot := os.Getenv("SystemRoot")
-	if sysRoot == "" {
-		sysRoot = `C:\Windows`
-	}
-	vc1 := filepath.Join(sysRoot, "System32", "vcruntime140.dll")
-	vc2 := filepath.Join(sysRoot, "System32", "msvcp140.dll")
-	_, err1 := os.Stat(vc1)
-	_, err2 := os.Stat(vc2)
-	return err1 == nil && err2 == nil
+	return platform.CheckVCRuntime()
 }
 
 func checkServerFolderHealth(serverPath string, report *models.JoinHealthReport) {
@@ -250,140 +229,6 @@ func getPreferredLanIP() string {
 		}
 	}
 	return ""
-}
-
-func (pe *PreflightEngine) fixLoopbackExemption(report *models.JoinHealthReport, isAdmin bool) {
-	cni := getSystem32Exe("CheckNetIsolation.exe")
-
-	var wg sync.WaitGroup
-	var err1, err2, err3 error
-
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		cmd1 := exec.Command(cni, "LoopbackExempt", "-a", "-n=Microsoft.MinecraftUWP_8wekyb3d8bbwe")
-		cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		err1 = cmd1.Run()
-	}()
-
-	go func() {
-		defer wg.Done()
-		cmd2 := exec.Command(cni, "LoopbackExempt", "-a", "-p=S-1-15-2-1958404141-86561845-1752920682-3514627264-3686427144-123375016-47567913")
-		cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		err2 = cmd2.Run()
-	}()
-
-	go func() {
-		defer wg.Done()
-		cmd3 := exec.Command(cni, "LoopbackExempt", "-a", "-n=Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe")
-		cmd3.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		err3 = cmd3.Run()
-	}()
-
-	wg.Wait()
-
-	if err1 == nil || err2 == nil || err3 == nil {
-		report.LoopbackFixed = true
-		report.FixedIssues = append(report.FixedIssues, "Granted Windows UWP Loopback Exemption for Minecraft and Minecraft Preview clients (enables joining local servers on the same PC).")
-	} else if !isAdmin {
-		report.Warnings = append(report.Warnings, "Could not automatically grant Windows UWP Loopback Exemption (requires Administrator). If connecting to the server from the same PC, please launch LLSM as Administrator.")
-	}
-}
-
-func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int, report *models.JoinHealthReport, isAdmin bool) {
-	netsh := getSystem32Exe("netsh.exe")
-
-	if !isAdmin {
-		report.Warnings = append(report.Warnings, "Manager is not running with Administrator privileges. Windows Firewall rules could not be configured automatically. If external players cannot connect, run LLSM as Administrator or allow port 19132 UDP in Windows Defender Firewall.")
-		return
-	}
-
-	// 1. Clean previous rules concurrently
-	cleanRule := func(name string) {
-		delCmd := exec.Command(netsh, "advfirewall", "firewall", "delete", "rule", fmt.Sprintf("name=%s", name))
-		delCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		_ = delCmd.Run()
-	}
-
-	var cleanWg sync.WaitGroup
-	rulesToClean := []string{
-		"LeviLamina BDS UDP Ports",
-		"LeviLamina Server Mod Executable",
-		"LeviLamina Vanilla BDS Executable",
-	}
-	cleanWg.Add(len(rulesToClean))
-	for _, ruleName := range rulesToClean {
-		go func(r string) {
-			defer cleanWg.Done()
-			cleanRule(r)
-		}(ruleName)
-	}
-	cleanWg.Wait()
-
-	// 2. Add firewall rules concurrently
-	var addWg sync.WaitGroup
-
-	// Inbound rule for UDP ports (scoped to private & domain networks for safety)
-	portsArg := fmt.Sprintf("%d,%d", p4, p6)
-	addWg.Add(1)
-	go func() {
-		defer addWg.Done()
-		fwPorts := exec.Command(netsh, "advfirewall", "firewall", "add", "rule",
-			"name=LeviLamina BDS UDP Ports",
-			"dir=in",
-			"action=allow",
-			"protocol=UDP",
-			fmt.Sprintf("localport=%s", portsArg),
-			"profile=private,domain",
-		)
-		fwPorts.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		if err := fwPorts.Run(); err == nil {
-			report.FirewallRulesAdded = true
-			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Configured Windows Defender Firewall inbound rule (Private/Domain) for UDP ports %d & %d.", p4, p6))
-		} else {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("ERR_FIREWALL_BLOCKED: Failed to register firewall rule for UDP ports %d & %d: %v", p4, p6, err))
-		}
-	}()
-
-	// Inbound rule for bedrock_server_mod.exe
-	modExe := filepath.Join(serverPath, "bedrock_server_mod.exe")
-	if _, err := os.Stat(modExe); err == nil {
-		addWg.Add(1)
-		go func() {
-			defer addWg.Done()
-			fwMod := exec.Command(netsh, "advfirewall", "firewall", "add", "rule",
-				"name=LeviLamina Server Mod Executable",
-				"dir=in",
-				"action=allow",
-				fmt.Sprintf("program=%s", modExe),
-				"enable=yes",
-				"profile=private,domain",
-			)
-			fwMod.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-			_ = fwMod.Run()
-		}()
-	}
-
-	// Inbound rule for bedrock_server.exe
-	bdsExe := filepath.Join(serverPath, "bedrock_server.exe")
-	if _, err := os.Stat(bdsExe); err == nil {
-		addWg.Add(1)
-		go func() {
-			defer addWg.Done()
-			fwBds := exec.Command(netsh, "advfirewall", "firewall", "add", "rule",
-				"name=LeviLamina Vanilla BDS Executable",
-				"dir=in",
-				"action=allow",
-				fmt.Sprintf("program=%s", bdsExe),
-				"enable=yes",
-				"profile=private,domain",
-			)
-			fwBds.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-			_ = fwBds.Run()
-		}()
-	}
-
-	addWg.Wait()
 }
 
 func (pe *PreflightEngine) verifyPortsAndCleanZombies(targetPort int, report *models.JoinHealthReport) {

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+### Added
+
+- **Linux Support (via LIP + Wine)**: Added native Linux desktop build (`LeviLaminaServerManager-linux-amd64` + `.tar.gz` with `install.sh` desktop installer) using Wails v2 / WebKit2GTK 4.1. Uses cross-platform OS helpers (`backend/platform`), Unix process-group supervision, native Linux `lip` v0.41+/v0.50+ (`tar.xz` auto-install + `lip run` managed Wine runtime), Wine wrapper for `rustcoin.exe` / Marketplace and legacy LeviLamina servers, native Linux Playit.gg binaries (`playit-linux-amd64` / `playit-cli-linux-amd64`), Linux in-app self-update (`pkexec` only when needed), `xdg-open` folder launch, and `ufw` / `firewalld` diagnostics.
+- **Optional Public Access & Remote Play (`Playit.gg` + Port Forwarding)**: Added a collapsible **Public Access & Remote Play** panel on the Dashboard with automatic `Playit.gg` v2+ stdio IPC tunneling (SHA-256 verified binary download, one-time browser claim, live address & traffic stats, optional auto-start defaulting off, unlink account) plus a **Port Forwarding** tab with LAN IP, on-demand public IP reveal, router checklist, and firewall repair. Explicitly notes that Playit.gg ping depends on user location and relay distance.
+- **Custom Themed Setup Install Location**: Added a borderless rounded light/emerald **Install Location** input box and themed `Browse` button directly on the NSIS installer Welcome page, plus matching borderless styling on the Custom Directory page.
+
+### Fixed
+
+- **Installer Hover Timer Cleanup**: Ensured `WelcomeBrowseBtn` hover logic runs strictly inside `pg.WelcomeTimer` and cleaned up stray blocks across other installer/uninstaller timers.
+
 ## [1.2.1] - 2026-12-25
 
 ### Fixed
@@ -80,7 +92,8 @@ The first public release of LeviLamina Server Manager!
 - Windows Job Object integration to keep child server processes tied to the manager and prevent orphaned background tasks.
 - Multilingual support including English and Arabic.
 
-[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.0...v1.1.1

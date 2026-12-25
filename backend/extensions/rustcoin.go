@@ -13,8 +13,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"levilamina-server-manager/backend/platform"
 )
 
 var (
@@ -122,9 +123,11 @@ func (m *ExtensionManager) DownloadViaRustcoin(searchTerm string, onProgress fun
 		}
 	}
 
-	cmd := exec.Command(exePath)
+	cmd, err := platform.CommandForWindowsBinary(exePath)
+	if err != nil {
+		return "", err
+	}
 	cmd.Dir = workDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

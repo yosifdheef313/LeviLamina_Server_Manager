@@ -8,17 +8,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
-	"golang.org/x/sys/windows"
-
 	"levilamina-server-manager/backend/lip"
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 	"levilamina-server-manager/backend/server"
 )
 
@@ -36,7 +33,7 @@ func NewEngine(lipClient *lip.LipClient) *Engine {
 }
 
 func isElevated() bool {
-	return windows.GetCurrentProcessToken().IsElevated()
+	return platform.IsElevated()
 }
 
 func hasNonASCII(s string) bool {
@@ -49,50 +46,15 @@ func hasNonASCII(s string) bool {
 }
 
 func getDiskFreeBytes(path string) (uint64, bool) {
-	if path == "" {
-		return 0, false
-	}
-	dir := filepath.Clean(path)
-	for {
-		if _, err := os.Stat(dir); err == nil {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return 0, false
-		}
-		dir = parent
-	}
-	p, err := windows.UTF16PtrFromString(dir)
-	if err != nil {
-		return 0, false
-	}
-	var freeAvail, totalBytes, totalFree uint64
-	if err := windows.GetDiskFreeSpaceEx(p, &freeAvail, &totalBytes, &totalFree); err != nil {
-		return 0, false
-	}
-	return freeAvail, true
+	return platform.GetDiskFreeBytes(path)
 }
 
 func checkVCRuntime() bool {
-	sysRoot := os.Getenv("SystemRoot")
-	if sysRoot == "" {
-		sysRoot = `C:\Windows`
-	}
-	_, err1 := os.Stat(filepath.Join(sysRoot, "System32", "vcruntime140.dll"))
-	_, err2 := os.Stat(filepath.Join(sysRoot, "System32", "msvcp140.dll"))
-	return err1 == nil && err2 == nil
+	return platform.CheckVCRuntime()
 }
 
 func checkLoopbackExempt() bool {
-	cmd := exec.Command("CheckNetIsolation.exe", "LoopbackExempt", "-s")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	lower := strings.ToLower(string(out))
-	return strings.Contains(lower, "microsoft.minecraftuwp") || strings.Contains(lower, "s-1-15-2-1958404141")
+	return platform.CheckLoopbackExempt()
 }
 
 func probeEndpoint(ctx context.Context, rawURL string) (int, error) {
@@ -102,7 +64,7 @@ func probeEndpoint(ctx context.Context, rawURL string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.2.1")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
 	client := &http.Client{Timeout: 4 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -130,20 +92,36 @@ func (e *Engine) Run(ctx context.Context, serverID, serverPath string) *models.D
 		report.Checks = append(report.Checks, c)
 	}
 
-	// 1. VC++ Runtime
-	if checkVCRuntime() {
-		add(models.DiagnosticCheck{
-			Code: "ERR_VCRUNTIME_MISSING", Category: "runtime",
-			Title: "Visual C++ 2015-2022 Runtime (x64)", Status: "ok",
-			Message: "Installed (vcruntime140.dll & msvcp140.dll found).",
-		})
+	// 1. VC++ Runtime (Windows) / Wine Runtime (Linux)
+	if platform.IsWindows() {
+		if checkVCRuntime() {
+			add(models.DiagnosticCheck{
+				Code: "ERR_VCRUNTIME_MISSING", Category: "runtime",
+				Title: "Visual C++ 2015-2022 Runtime (x64)", Status: "ok",
+				Message: "Installed (vcruntime140.dll & msvcp140.dll found).",
+			})
+		} else {
+			add(models.DiagnosticCheck{
+				Code: "ERR_VCRUNTIME_MISSING", Category: "runtime",
+				Title: "Visual C++ 2015-2022 Runtime (x64)", Status: "fail",
+				Message:     "Missing required Microsoft Visual C++ x64 runtime. BDS and LeviLamina cannot launch without it.",
+				AutoFixable: true, FixLabel: "Install VC++ Runtime",
+			})
+		}
 	} else {
-		add(models.DiagnosticCheck{
-			Code: "ERR_VCRUNTIME_MISSING", Category: "runtime",
-			Title: "Visual C++ 2015-2022 Runtime (x64)", Status: "fail",
-			Message:     "Missing required Microsoft Visual C++ x64 runtime. BDS and LeviLamina cannot launch without it.",
-			AutoFixable: true, FixLabel: "Install VC++ Runtime",
-		})
+		if winePath := platform.FindWine(); winePath != "" {
+			add(models.DiagnosticCheck{
+				Code: "ERR_WINE_MISSING", Category: "runtime",
+				Title: "Wine Runtime (LeviLamina & Marketplace)", Status: "ok",
+				Message: "Ready (" + winePath + ").",
+			})
+		} else {
+			add(models.DiagnosticCheck{
+				Code: "ERR_WINE_MISSING", Category: "runtime",
+				Title: "Wine Runtime (LeviLamina & Marketplace)", Status: "warn",
+				Message: "Wine not found yet. LIP v0.41+ installs its own Wine automatically on server setup, or install 'wine' via your package manager.",
+			})
+		}
 	}
 
 	// 2. LIP Package Manager (mandatory & auto-updated)
@@ -304,20 +282,22 @@ func (e *Engine) Run(ctx context.Context, serverID, serverPath string) *models.D
 		}
 	}
 
-	// 4. Windows UWP loopback exemption
-	if checkLoopbackExempt() {
-		add(models.DiagnosticCheck{
-			Code: "ERR_LOOPBACK_MISSING", Category: "network",
-			Title: "Minecraft Localhost Loopback Exemption", Status: "ok",
-			Message: "Minecraft UWP loopback exemption is registered.",
-		})
-	} else {
-		add(models.DiagnosticCheck{
-			Code: "ERR_LOOPBACK_MISSING", Category: "network",
-			Title: "Minecraft Localhost Loopback Exemption", Status: "warn",
-			Message:     "Loopback exemption not detected; joining 127.0.0.1 from this PC may fail.",
-			AutoFixable: true, FixLabel: "Enable Loopback",
-		})
+	// 4. Windows UWP loopback exemption (Windows only)
+	if platform.IsWindows() {
+		if checkLoopbackExempt() {
+			add(models.DiagnosticCheck{
+				Code: "ERR_LOOPBACK_MISSING", Category: "network",
+				Title: "Minecraft Localhost Loopback Exemption", Status: "ok",
+				Message: "Minecraft UWP loopback exemption is registered.",
+			})
+		} else {
+			add(models.DiagnosticCheck{
+				Code: "ERR_LOOPBACK_MISSING", Category: "network",
+				Title: "Minecraft Localhost Loopback Exemption", Status: "warn",
+				Message:     "Loopback exemption not detected; joining 127.0.0.1 from this PC may fail.",
+				AutoFixable: true, FixLabel: "Enable Loopback",
+			})
+		}
 	}
 
 	// 5. Upstream connectivity probes (GitHub + LeviMC v5 mod index)

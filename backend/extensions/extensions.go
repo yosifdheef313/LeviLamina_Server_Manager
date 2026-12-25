@@ -17,10 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 )
 
 const (
@@ -245,13 +245,7 @@ func (m *ExtensionManager) GetToolCoinDownloadsDir(customDir string) string {
 
 // IsToolCoinRunning checks if ToolCoin.exe process is currently active with NO black CMD window
 func (m *ExtensionManager) IsToolCoinRunning() bool {
-	cmd := exec.Command("tasklist", "/FI", "IMAGENAME eq ToolCoin.exe", "/NH")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	out, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(out)), "toolcoin.exe")
+	return platform.IsProcessRunning("ToolCoin.exe")
 }
 
 // LaunchToolCoin starts the ToolCoin application
@@ -262,9 +256,18 @@ func (m *ExtensionManager) LaunchToolCoin(customPath string) error {
 	}
 
 	dir := filepath.Dir(exePath)
-	cmd := exec.Command(exePath)
+	var cmd *exec.Cmd
+	if platform.IsWindows() {
+		cmd = exec.Command(exePath)
+		platform.SetHidden(cmd, false)
+	} else {
+		var wErr error
+		cmd, wErr = platform.CommandForWindowsBinary(exePath)
+		if wErr != nil {
+			return wErr
+		}
+	}
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: false}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to launch ToolCoin: %w", err)
 	}
@@ -1976,15 +1979,15 @@ func (m *ExtensionManager) CheckMarketplaceUpdates() (*models.MarketplaceUpdateR
 
 	engineVer := "1.5.4"
 	if exe != "" {
-		cmd := exec.Command(exe, "--version")
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		if out, err := cmd.Output(); err == nil && len(out) > 0 {
-			vStr := strings.TrimSpace(string(out))
-			if strings.Contains(vStr, " ") {
-				parts := strings.Fields(vStr)
-				engineVer = parts[len(parts)-1]
-			} else {
-				engineVer = vStr
+		if cmd, wErr := platform.CommandForWindowsBinary(exe, "--version"); wErr == nil {
+			if out, err := cmd.Output(); err == nil && len(out) > 0 {
+				vStr := strings.TrimSpace(string(out))
+				if strings.Contains(vStr, " ") {
+					parts := strings.Fields(vStr)
+					engineVer = parts[len(parts)-1]
+				} else {
+					engineVer = vStr
+				}
 			}
 		}
 	}

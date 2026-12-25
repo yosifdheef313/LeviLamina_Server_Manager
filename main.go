@@ -5,13 +5,10 @@ import (
 	"embed"
 	"fmt"
 	"os"
-	"unsafe"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
-	syswindows "golang.org/x/sys/windows"
 
 	"levilamina-server-manager/backend"
 	"levilamina-server-manager/backend/selfupdate"
@@ -19,32 +16,6 @@ import (
 
 //go:embed all:frontend/dist
 var assets embed.FS
-
-var (
-	user32              = syswindows.NewLazySystemDLL("user32.dll")
-	procSetForeground   = user32.NewProc("SetForegroundWindow")
-	procShowWindowAsync = user32.NewProc("ShowWindowAsync")
-	procFindWindowW     = user32.NewProc("FindWindowW")
-)
-
-const swRestore = 9
-
-func showNativeError(title, msg string) {
-	titlePtr, _ := syswindows.UTF16PtrFromString(title)
-	msgPtr, _ := syswindows.UTF16PtrFromString(msg)
-	syswindows.MessageBox(0, msgPtr, titlePtr, syswindows.MB_OK|syswindows.MB_ICONERROR)
-}
-
-// forceWindowToFront uses Win32 to reliably restore and foreground the existing
-// window, bypassing Windows focus-steal prevention heuristics.
-func forceWindowToFront() {
-	titlePtr, _ := syswindows.UTF16PtrFromString("LeviLamina Server Manager")
-	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(nil)), uintptr(unsafe.Pointer(titlePtr)))
-	if hwnd != 0 {
-		procShowWindowAsync.Call(hwnd, swRestore)
-		procSetForeground.Call(hwnd)
-	}
-}
 
 func main() {
 	// Handle headless self-update replacement before creating any GUI or taking the single-instance lock.
@@ -85,13 +56,8 @@ func main() {
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 		},
-		Windows: &windows.Options{
-			WebviewIsTransparent:              false,
-			WindowIsTranslucent:               false,
-			BackdropType:                      windows.Mica,
-			DisableFramelessWindowDecorations: false,
-			ResizeDebounceMS:                  10,
-		},
+		Windows: platformWindowsOptions(),
+		Linux:   platformLinuxOptions(),
 		// Single-instance lock: if this app is already running, the second launch
 		// is silently dropped and the original window is restored & focused instead.
 		SingleInstanceLock: &options.SingleInstanceLock{
@@ -105,7 +71,7 @@ func main() {
 
 	if err != nil {
 		showNativeError("LeviLamina Server Manager - Runtime Error",
-			fmt.Sprintf("Application encountered an unrecoverable window/rendering error:\n\n%v\n\nIf Microsoft Edge WebView2 is not installed on this machine, please install the Microsoft Edge WebView2 Runtime.", err))
+			fmt.Sprintf("Application encountered an unrecoverable window/rendering error:\n\n%v\n\n%s", err, runtimeHintMessage()))
 	}
 	os.Exit(0)
 }

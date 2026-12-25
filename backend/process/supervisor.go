@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"levilamina-server-manager/backend/models"
+	"levilamina-server-manager/backend/platform"
 )
 
 type OutputListener func(line string)
@@ -191,12 +191,28 @@ func (ps *ProcessSupervisor) Start(serverPath string, autoRestart bool) error {
 	}
 
 	fullExePath := filepath.Join(serverPath, exeName)
-	cmd := exec.Command(fullExePath)
-	cmd.Dir = serverPath
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW: prevent BDS console popup window
+	var cmd *exec.Cmd
+	if platform.IsWindows() {
+		cmd = exec.Command(fullExePath)
+	} else {
+		// On Linux, prefer LiteLDev's native `lip run` when initialized by lip v0.41+
+		// (manages its own Wine + VC++ runtime); otherwise launch under Wine directly.
+		if lipBin := findLinuxLipForRun(serverPath); lipBin != "" {
+			if _, err := os.Stat(filepath.Join(serverPath, ".lip", "state.json")); err == nil {
+				cmd = exec.Command(lipBin, "run")
+			}
+		}
+		if cmd == nil {
+			var wErr error
+			cmd, wErr = platform.CommandForWindowsBinary(fullExePath)
+			if wErr != nil {
+				ps.mu.Unlock()
+				return wErr
+			}
+		}
 	}
+	cmd.Dir = serverPath
+	platform.SetProcessGroup(cmd)
 
 	// Establish bidirectional standard I/O pipes
 	stdin, err := cmd.StdinPipe()
@@ -460,7 +476,7 @@ func (ps *ProcessSupervisor) Stop(ctx context.Context) error {
 
 	// Send "stop" command to stdin
 	if stdin != nil {
-		_, _ = stdin.Write([]byte("stop\r\n"))
+		_, _ = stdin.Write([]byte("stop" + platform.ConsoleEOL()))
 	}
 
 	done := make(chan struct{})
@@ -487,10 +503,7 @@ func (ps *ProcessSupervisor) Stop(ctx context.Context) error {
 			_ = job.Close()
 		}
 		if cmd != nil && cmd.Process != nil {
-			killCmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid))
-			killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-			_ = killCmd.Run()
-			_ = cmd.Process.Kill()
+			platform.KillProcessTree(cmd)
 		}
 	}
 
@@ -516,8 +529,24 @@ func (ps *ProcessSupervisor) SendCommand(cmdText string) error {
 		return fmt.Errorf("server is not currently running")
 	}
 
-	_, err := ps.stdin.Write([]byte(cmdText + "\r\n"))
+	_, err := ps.stdin.Write([]byte(cmdText + platform.ConsoleEOL()))
 	return err
+}
+
+func findLinuxLipForRun(serverPath string) string {
+	candidates := []string{filepath.Join(serverPath, "lip")}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".llsm", "tools", "lip"))
+	}
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+			return c
+		}
+	}
+	if p, err := exec.LookPath("lip"); err == nil {
+		return p
+	}
+	return ""
 }
 
 func (ps *ProcessSupervisor) broadcastOutput(line string) {

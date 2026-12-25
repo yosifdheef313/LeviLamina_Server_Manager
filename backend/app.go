@@ -7,16 +7,13 @@ import (
 	"archive/zip"
 	"context"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -33,10 +30,12 @@ import (
 	"levilamina-server-manager/backend/lip"
 	"levilamina-server-manager/backend/models"
 	"levilamina-server-manager/backend/mods"
+	"levilamina-server-manager/backend/platform"
 	"levilamina-server-manager/backend/players"
 	"levilamina-server-manager/backend/process"
 	"levilamina-server-manager/backend/selfupdate"
 	"levilamina-server-manager/backend/server"
+	"levilamina-server-manager/backend/tunnel"
 	"levilamina-server-manager/backend/updates"
 	"levilamina-server-manager/backend/worlds"
 	"levilamina-server-manager/backend/xbox"
@@ -67,6 +66,7 @@ type App struct {
 	extMgr          *extensions.ExtensionManager
 	preflightEngine *server.PreflightEngine
 	diagEngine      *diagnostics.Engine
+	playitMgr       *tunnel.PlayitManager
 	activityLogger  *activity.ActivityLogger
 	llsmDir         string
 	shutdownOnce    sync.Once
@@ -94,6 +94,7 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 	updateEngine := updates.NewUpdateCheckerEngine(db, bedrinthClient, lipClient, llMgr, modMgr)
 	preflightEngine := server.NewPreflightEngine()
 	diagEngine := diagnostics.NewEngine(lipClient)
+	playitMgr := tunnel.NewPlayitManager(llsmDir)
 	activityLogger := activity.NewActivityLogger(llsmDir)
 
 	app := &App{
@@ -118,9 +119,17 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 		extMgr:          extMgr,
 		preflightEngine: preflightEngine,
 		diagEngine:      diagEngine,
+		playitMgr:       playitMgr,
 		activityLogger:  activityLogger,
 		llsmDir:         llsmDir,
 	}
+
+	// Forward Playit.gg tunnel status updates to Wails frontend
+	playitMgr.SetListener(func(st models.PlayitStatus) {
+		if app.ctx != nil {
+			wailsruntime.EventsEmit(app.ctx, "tunnel:status", st)
+		}
+	})
 
 	// Forward activity log events to frontend
 	activityLogger.SetListener(func(line string) {
@@ -220,6 +229,9 @@ func (a *App) Startup(ctx context.Context) {
 // It stops only the child server process tree owned by this manager (via Windows Job Object).
 func (a *App) Shutdown(ctx context.Context) {
 	a.shutdownOnce.Do(func() {
+		if a.playitMgr != nil {
+			_ = a.playitMgr.Stop()
+		}
 		if a.supervisor != nil {
 			stopCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			_ = a.supervisor.Stop(stopCtx)
@@ -620,7 +632,60 @@ func (a *App) StartServer(id string) error {
 	if a.activityLogger != nil {
 		a.activityLogger.Log("SERVER", "Starting Bedrock server '%s'...", s.Name)
 	}
-	return a.supervisor.Start(s.Path, s.AutoRestart)
+	err := a.supervisor.Start(s.Path, s.AutoRestart)
+	if err == nil && a.playitMgr != nil && a.GetPreference("tunnel_autostart_"+id, "false") == "true" {
+		go func() {
+			if _, tErr := a.playitMgr.Start(); tErr != nil && a.activityLogger != nil {
+				a.activityLogger.Log("TUNNEL", "Auto-start Playit.gg failed: %v", tErr)
+			}
+		}()
+	}
+	return err
+}
+
+// ---------------- Public Access (Playit.gg Tunnel & Port Forwarding) ----------------
+
+func (a *App) GetPlayitStatus() models.PlayitStatus {
+	if a.playitMgr == nil {
+		return models.PlayitStatus{State: "stopped", Tunnels: []models.PlayitTunnelInfo{}}
+	}
+	return a.playitMgr.GetStatus()
+}
+
+func (a *App) StartPlayitTunnel() (models.PlayitStatus, error) {
+	if a.playitMgr == nil {
+		a.playitMgr = tunnel.NewPlayitManager(a.llsmDir)
+	}
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel...")
+	}
+	return a.playitMgr.Start()
+}
+
+func (a *App) StopPlayitTunnel() error {
+	if a.playitMgr == nil {
+		return nil
+	}
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Stopping Playit.gg tunnel...")
+	}
+	return a.playitMgr.Stop()
+}
+
+func (a *App) ResetPlayitAccount() error {
+	if a.playitMgr == nil {
+		return nil
+	}
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Unlinking Playit.gg account secret...")
+	}
+	return a.playitMgr.ResetAccount()
+}
+
+func (a *App) GetPublicIP() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return tunnel.FetchPublicIP(ctx)
 }
 
 // FixNetworkAndJoinIssues manually diagnoses and fixes network, firewall, loopback, and config issues.
@@ -644,6 +709,9 @@ func (a *App) FixNetworkAndJoinIssues(serverID string) (*models.JoinHealthReport
 func (a *App) StopServer(id string) error {
 	if a.activityLogger != nil {
 		a.activityLogger.Log("SERVER", "Stopping server...")
+	}
+	if a.playitMgr != nil && a.GetPreference("tunnel_autostart_"+id, "false") == "true" {
+		_ = a.playitMgr.Stop()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -1605,29 +1673,18 @@ func (a *App) PurgeDownloadedCache() error {
 }
 
 func isProtectedSystemPath(p string) bool {
-	clean := strings.TrimRight(strings.ToLower(filepath.Clean(p)), `\`)
-	if len(clean) <= 3 { // drive roots like "c:" or "d:"
+	clean := strings.TrimRight(strings.ToLower(filepath.Clean(p)), `/\`)
+	if platform.IsWindows() && len(clean) <= 3 { // drive roots like "c:" or "d:"
 		return true
 	}
-	home, _ := os.UserHomeDir()
-	blocked := []string{
-		strings.ToLower(os.Getenv("SystemRoot")),
-		strings.ToLower(os.Getenv("ProgramFiles")),
-		strings.ToLower(os.Getenv("ProgramFiles(x86)")),
-		strings.ToLower(os.Getenv("USERPROFILE")),
-		strings.ToLower(home),
-		`c:\windows`,
-		`c:\program files`,
-		`c:\program files (x86)`,
-		`c:\users`,
+	if clean == "" || clean == "/" {
+		return true
 	}
-	if home != "" {
-		for _, sub := range []string{"desktop", "documents", "downloads", "pictures", "music", "videos"} {
-			blocked = append(blocked, strings.ToLower(filepath.Join(home, sub)))
+	for _, b := range platform.ProtectedSystemPaths() {
+		if b == "" {
+			continue
 		}
-	}
-	for _, b := range blocked {
-		if b != "" && clean == strings.TrimRight(filepath.Clean(b), `\`) {
+		if clean == strings.TrimRight(strings.ToLower(filepath.Clean(b)), `/\`) {
 			return true
 		}
 	}
@@ -1655,8 +1712,8 @@ func (a *App) WipeEverything(deleteServerFolders bool) error {
 		_ = os.RemoveAll(a.llsmDir)
 	}
 
-	// 3. Delete AppData / LocalAppData WebView2 caches and local storage
-	for _, base := range []string{os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA")} {
+	// 3. Delete OS-specific WebView caches and local storage
+	for _, base := range platform.AppCacheDirs() {
 		if base == "" {
 			continue
 		}
@@ -1668,80 +1725,26 @@ func (a *App) WipeEverything(deleteServerFolders bool) error {
 	return nil
 }
 
-// ----------------- Windows Platform Utilities -----------------
+// ----------------- Platform Utilities -----------------
 
-// EnableLoopbackExemption enables Minecraft Bedrock UWP client to connect to localhost / 127.0.0.1 on the same PC
+// GetPlatform returns the runtime operating system ("windows", "linux", etc.).
+func (a *App) GetPlatform() string {
+	return runtime.GOOS
+}
+
+// EnableLoopbackExemption enables Minecraft Bedrock UWP client to connect to localhost / 127.0.0.1 on Windows
 func (a *App) EnableLoopbackExemption() (string, error) {
-	cmd := exec.Command("CheckNetIsolation.exe", "LoopbackExempt", "-a", "-n=Microsoft.MinecraftUWP_8wekyb3d8bbwe")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), fmt.Errorf("failed to enable loopback: %w (%s)", err, string(out))
-	}
-	return "Loopback exemption enabled successfully! Minecraft Bedrock on this PC can now connect to 127.0.0.1", nil
+	return platform.EnableLoopbackExemption()
 }
 
-// CheckVCRedist checks if the Microsoft Visual C++ 2015-2022 x64 Redistributable runtime is installed
+// CheckVCRedist checks if VC++ x64 is installed on Windows (or Wine is available on Linux)
 func (a *App) CheckVCRedist() bool {
-	sysDir := os.Getenv("SystemRoot")
-	if sysDir == "" {
-		sysDir = "C:\\Windows"
-	}
-	dllPath := filepath.Join(sysDir, "System32", "vcruntime140.dll")
-	_, err := os.Stat(dllPath)
-	return err == nil
+	return platform.CheckVCRuntime()
 }
 
-// InstallVCRedist downloads, verifies Microsoft Authenticode signature, and quietly installs VC++ 2015-2022 x64 Redistributable.
+// InstallVCRedist downloads/verifies/installs VC++ x64 on Windows (or guides Wine setup on Linux)
 func (a *App) InstallVCRedist() error {
-	url := "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-	client := &http.Client{Timeout: 3 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return fmt.Errorf("ERR_NETWORK_DOWNLOAD: failed to download VC++ redistributable: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("ERR_NETWORK_HTTP: VC++ download returned HTTP %d", resp.StatusCode)
-	}
-
-	tempFile := filepath.Join(os.TempDir(), fmt.Sprintf("vc_redist_x64_%d.exe", time.Now().UnixNano()))
-	defer os.Remove(tempFile)
-
-	out, err := os.Create(tempFile)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, io.LimitReader(resp.Body, 100*1024*1024)); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-
-	// Verify Authenticode signature belongs to Microsoft before executing
-	psScript := fmt.Sprintf(`$s = Get-AuthenticodeSignature -LiteralPath '%s'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Microsoft') { exit 1 }`, strings.ReplaceAll(tempFile, `'`, `''`))
-	verifyCmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
-	verifyCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	if err := verifyCmd.Run(); err != nil {
-		return fmt.Errorf("ERR_SIGNATURE_INVALID: downloaded VC++ installer failed Microsoft Authenticode signature check")
-	}
-
-	cmd := exec.Command(tempFile, "/install", "/quiet", "/norestart")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
-	return cmd.Run()
+	return platform.InstallVCRedist()
 }
 
 // GetAppSettings retrieves the saved application settings JSON from ~/.llsm/app_settings.json
@@ -1942,11 +1945,11 @@ func (a *App) ListToolCoinDownloads(customDir string) ([]models.ToolCoinPackage,
 	return a.extMgr.ListToolCoinDownloads(customDir)
 }
 
-// OpenToolCoinDownloadsFolder reveals the ToolCoin downloads directory in File Explorer.
+// OpenToolCoinDownloadsFolder reveals the ToolCoin downloads directory in the system file manager.
 func (a *App) OpenToolCoinDownloadsFolder(customDir string) error {
 	dir := a.extMgr.GetToolCoinDownloadsDir(customDir)
 	_ = os.MkdirAll(dir, 0755)
-	return exec.Command("explorer.exe", dir).Start()
+	return platform.OpenFolder(dir)
 }
 
 // InstallToolCoinPackage installs a downloaded .mcpack/.mcaddon from the downloads cache.
