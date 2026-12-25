@@ -1,7 +1,13 @@
 package tunnel
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestPickPlayitAssets_PrefersSignedX64(t *testing.T) {
@@ -85,5 +91,59 @@ func TestHandleIPCMessage_RunningLifecycleAndStats(t *testing.T) {
 	}
 	if st.ActiveUDP != 3 || st.BytesIn != 4096 || st.BytesOut != 8192 {
 		t.Fatalf("unexpected stats: %+v", st)
+	}
+}
+
+func TestClaimAssignableSecret_UsesAssignableAgentType(t *testing.T) {
+	var seenAgentType string
+	setupCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/claim/setup":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenAgentType = body["agent_type"]
+			setupCalls++
+			_, _ = w.Write([]byte(`{"status":"success","data":"UserAccepted"}`))
+		case "/claim/exchange":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"secret_key":"abc123secret"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewPlayitManager(t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	secret, err := m.claimAssignableSecret(ctx, srv.URL, "deadbeef01", "playit 2.1.1")
+	if err != nil {
+		t.Fatalf("claimAssignableSecret failed: %v", err)
+	}
+	if seenAgentType != "assignable" {
+		t.Fatalf("expected agent_type=assignable, got %q", seenAgentType)
+	}
+	if setupCalls == 0 || secret != "abc123secret" {
+		t.Fatalf("unexpected result: calls=%d secret=%q", setupCalls, secret)
+	}
+}
+
+func TestHandleIPCMessage_SecretErrorAndLogError(t *testing.T) {
+	m := NewPlayitManager(t.TempDir())
+	m.status.HasSecret = true
+	m.handleIPCMessage([]byte(`{"message_kind":"response","data":{"ipc_version":3,"request_id":2,"response":{"type":"error","data":{"code":"secret_write_failed","message":"The secret is not valid."}}}}`))
+	st := m.GetStatus()
+	if st.HasSecret {
+		t.Fatalf("expected HasSecret=false after secret_write_failed")
+	}
+	if !strings.Contains(st.Error, "secret_write_failed") {
+		t.Fatalf("expected error to include code, got %q", st.Error)
+	}
+
+	m.handleIPCMessage([]byte(`{"message_kind":"event","data":{"ipc_version":3,"event":{"type":"log","data":{"level":"error","message":"origin refused"}}}}`))
+	st = m.GetStatus()
+	if !strings.Contains(st.Error, "origin refused") {
+		t.Fatalf("expected log error surfaced, got %q", st.Error)
 	}
 }

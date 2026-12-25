@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 
 const (
 	playitReleaseAPI  = "https://api.github.com/repos/playit-cloud/playit-agent/releases/latest"
+	playitAPIBase     = "https://api.playit.gg"
 	playitIPCVersion  = 3
 	publicIPIfURL     = "https://api.ipify.org"
 	maxBinarySizeByte = 64 * 1024 * 1024
@@ -343,7 +345,12 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 		cancelRun()
 		return m.GetStatus(), err
 	}
-	cmd.Stderr = io.Discard
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		cancelRun()
+		return m.GetStatus(), err
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -370,6 +377,7 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 	m.mu.Unlock()
 
 	go m.readLoop(cmd, stdout)
+	go m.readStderr(cmd, stderr)
 	go func() {
 		_ = cmd.Wait()
 		m.mu.Lock()
@@ -538,36 +546,142 @@ func (m *PlayitManager) startClaimFlow() {
 		m.publishLocked()
 		m.mu.Unlock()
 
-		secretOut, err := hiddenCmd(claimCtx, cli, "claim", "exchange", code, "--wait", "280").Output()
+		agentVer := m.status.AgentVersion
+		if agentVer == "" {
+			agentVer = "2.1.1"
+		}
+		secret, err := m.claimAssignableSecret(claimCtx, playitAPIBase, code, "playit "+agentVer)
 		if err != nil {
 			if claimCtx.Err() != nil {
 				return
 			}
-			m.setClaimError(fmt.Errorf("ERR_TUNNEL_CLAIM: claim timed out or failed: %w", err))
-			return
-		}
-		secret := strings.TrimSpace(string(secretOut))
-		// Keep last non-empty line in case CLI prints a header line
-		lines := strings.Split(secret, "\n")
-		secret = strings.TrimSpace(lines[len(lines)-1])
-		if secret == "" {
-			m.setClaimError(fmt.Errorf("ERR_TUNNEL_CLAIM: empty secret returned"))
+			m.setClaimError(err)
 			return
 		}
 
 		m.mu.Lock()
 		m.status.ClaimURL = ""
 		m.status.ClaimCode = ""
-		m.status.HasSecret = true
 		m.status.State = "connecting"
-		m.status.Message = "Account linked! Connecting tunnel..."
+		m.status.Error = ""
+		m.status.Message = "Account approved! Saving key and connecting tunnel..."
 		m.publishLocked()
 		m.mu.Unlock()
 
+		// Do not mark HasSecret=true until playitd confirms set_secret succeeded over IPC.
 		if err := m.sendRequest(map[string]any{"type": "set_secret", "secret": secret}); err != nil {
 			m.setClaimError(fmt.Errorf("ERR_TUNNEL_CLAIM: failed sending secret to playitd: %w", err))
 		}
 	}()
+}
+
+type playitAPIResponse struct {
+	Status string          `json:"status"`
+	Data   json.RawMessage `json:"data"`
+}
+
+func (m *PlayitManager) postPlayitAPI(ctx context.Context, apiBase, path string, payload any) (*playitAPIResponse, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(apiBase, "/")+path, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var out playitAPIResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("HTTP %d invalid API response: %w", resp.StatusCode, err)
+	}
+	return &out, nil
+}
+
+// claimAssignableSecret uses Playit's official /claim/setup (agent_type="assignable")
+// and /claim/exchange endpoints so dashboard tunnels can be assigned directly to this
+// agent (unlike `playit.exe claim exchange`, which creates a self-managed agent).
+func (m *PlayitManager) claimAssignableSecret(ctx context.Context, apiBase, code, version string) (string, error) {
+	// 1. Wait until user opens and approves the claim URL in their browser.
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		res, err := m.postPlayitAPI(ctx, apiBase, "/claim/setup", map[string]string{
+			"code":       code,
+			"agent_type": "assignable",
+			"version":    version,
+		})
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(2 * time.Second):
+				continue
+			}
+		}
+		if res.Status == "success" {
+			var state string
+			if json.Unmarshal(res.Data, &state) == nil {
+				switch state {
+				case "WaitingForUserVisit":
+					m.mu.Lock()
+					if m.status.State == "needs_claim" {
+						m.status.Message = "Open the claim link in your browser to link this server once."
+						m.publishLocked()
+					}
+					m.mu.Unlock()
+				case "WaitingForUser":
+					m.mu.Lock()
+					if m.status.State == "needs_claim" {
+						m.status.Message = "Approve this server in your browser to finish linking..."
+						m.publishLocked()
+					}
+					m.mu.Unlock()
+				case "UserAccepted":
+					goto exchange
+				case "UserRejected":
+					return "", fmt.Errorf("ERR_TUNNEL_CLAIM: setup was rejected in your browser")
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(1 * time.Second):
+		}
+	}
+
+exchange:
+	// 2. Exchange the approved claim code for the agent secret key.
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		res, err := m.postPlayitAPI(ctx, apiBase, "/claim/exchange", map[string]string{
+			"code": code,
+		})
+		if err == nil && res.Status == "success" {
+			var keyData struct {
+				SecretKey string `json:"secret_key"`
+			}
+			if json.Unmarshal(res.Data, &keyData) == nil && strings.TrimSpace(keyData.SecretKey) != "" {
+				return strings.TrimSpace(keyData.SecretKey), nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
 }
 
 func (m *PlayitManager) setClaimError(err error) {
@@ -588,6 +702,26 @@ func (m *PlayitManager) readLoop(cmd *exec.Cmd, stdout io.Reader) {
 			continue
 		}
 		m.handleIPCMessage([]byte(line))
+	}
+}
+
+func (m *PlayitManager) readStderr(_ *exec.Cmd, stderr io.Reader) {
+	scanner := bufio.NewScanner(stderr)
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, " error ") || strings.Contains(lower, "failed") || strings.Contains(lower, "unreachable") {
+			m.mu.Lock()
+			if m.status.State == "error" || m.status.Error == "" {
+				m.status.Error = line
+				m.publishLocked()
+			}
+			m.mu.Unlock()
+		}
 	}
 }
 
@@ -641,10 +775,14 @@ type ipcLifecyclePayload struct {
 }
 
 type ipcAgentState struct {
-	Version       string `json:"version"`
-	AccountStatus string `json:"account_status"`
-	LoginLink     string `json:"login_link"`
-	Tunnels       []struct {
+	Version        string `json:"version"`
+	AccountStatus  string `json:"account_status"`
+	LoginLink      string `json:"login_link"`
+	PendingTunnels []struct {
+		ID        string `json:"id"`
+		StatusMsg string `json:"status_msg"`
+	} `json:"pending_tunnels"`
+	Tunnels []struct {
 		ID             string `json:"id"`
 		DisplayAddress string `json:"display_address"`
 		Destination    string `json:"destination"`
@@ -672,6 +810,13 @@ func (m *PlayitManager) handleIPCMessage(raw []byte) {
 			m.applyStatus(sub.Snapshot.Status)
 			m.applyStats(sub.Snapshot.Stats)
 			m.applyLifecycle(sub.Snapshot.Lifecycle)
+		} else if resp.Response.Type == "set_secret" {
+			m.mu.Lock()
+			m.status.HasSecret = true
+			m.status.Error = ""
+			m.status.Message = "Account linked! Connecting tunnel..."
+			m.publishLocked()
+			m.mu.Unlock()
 		} else if resp.Response.Type == "error" {
 			var se struct {
 				Code    string `json:"code"`
@@ -679,6 +824,10 @@ func (m *PlayitManager) handleIPCMessage(raw []byte) {
 			}
 			if json.Unmarshal(resp.Response.Data, &se) == nil && se.Message != "" {
 				m.mu.Lock()
+				if strings.Contains(strings.ToLower(se.Code), "secret") {
+					m.status.HasSecret = false
+					m.status.State = "error"
+				}
 				m.status.Error = fmt.Sprintf("ERR_TUNNEL_IPC: %s (%s)", se.Message, se.Code)
 				m.publishLocked()
 				m.mu.Unlock()
@@ -702,6 +851,17 @@ func (m *PlayitManager) handleIPCMessage(raw []byte) {
 			}
 		case "lifecycle":
 			m.applyLifecycle(ev.Event.Data)
+		case "log":
+			var lg struct {
+				Level   string `json:"level"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(ev.Event.Data, &lg) == nil && strings.EqualFold(lg.Level, "error") && lg.Message != "" {
+				m.mu.Lock()
+				m.status.Error = fmt.Sprintf("ERR_TUNNEL_AGENT: %s", lg.Message)
+				m.publishLocked()
+				m.mu.Unlock()
+			}
 		}
 	}
 }
@@ -781,7 +941,11 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 			m.status.ClaimURL = ""
 			m.status.ClaimCode = ""
 			if len(tunnels) == 0 {
-				m.status.Message = "Connected! Add a Minecraft Bedrock UDP tunnel in your Playit dashboard."
+				if len(ag.PendingTunnels) > 0 {
+					m.status.Message = fmt.Sprintf("Tunnel pending (%s)...", ag.PendingTunnels[0].StatusMsg)
+				} else {
+					m.status.Message = "Connected! Add a Minecraft Bedrock UDP tunnel in your Playit dashboard."
+				}
 			} else {
 				m.status.Message = fmt.Sprintf("Online (%d tunnel%s active)", len(tunnels), plural(len(tunnels)))
 			}

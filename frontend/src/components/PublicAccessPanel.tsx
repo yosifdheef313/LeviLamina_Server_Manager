@@ -365,42 +365,112 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                 </div>
               )}
 
+              {/* Account Verification Warning */}
+              {status.state === 'online' && status.accountStatus && /guest|not.?verified/i.test(status.accountStatus) && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      Your Playit.gg account status is <strong>{status.accountStatus}</strong>. Verify your email in the Playit.gg dashboard so your tunnel stays active and friends can join.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openExternal(status.loginLink || 'https://playit.gg/account')}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 font-bold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <span>Verify Account</span>
+                    <ExternalLink size={10} />
+                  </button>
+                </div>
+              )}
+
               {/* Active Tunnels List */}
               {status.state === 'online' && status.tunnels.length > 0 && (
                 <div className="space-y-2.5">
-                  {status.tunnels.map((tun) => (
-                    <div
-                      key={tun.id}
-                      className="p-3.5 rounded-xl bg-dark-900 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-mono text-[9px] font-bold">
-                            UDP
-                          </span>
-                          <span className="font-mono font-bold text-sm text-white break-all">
-                            {tun.displayAddress}
-                          </span>
-                          {tun.isDisabled && (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[9px] font-bold">
-                              DISABLED
+                  {status.tunnels.map((tun) => {
+                    const rawAddr = (tun.displayAddress || '').trim();
+                    const lastColon = rawAddr.lastIndexOf(':');
+                    const hostPart = lastColon > 0 ? rawAddr.slice(0, lastColon) : rawAddr;
+                    const portPart = lastColon > 0 ? rawAddr.slice(lastColon + 1) : '';
+                    const destPortMatch = (tun.destination || '').match(/:(\d+)$/);
+                    const destPort = destPortMatch ? Number(destPortMatch[1]) : null;
+                    const portMismatch = destPort !== null && destPort !== server.port;
+
+                    return (
+                      <div
+                        key={tun.id}
+                        className={`p-3.5 rounded-xl bg-dark-900 border ${portMismatch ? 'border-amber-500/45' : 'border-emerald-500/30'} space-y-2.5`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-mono text-[9px] font-bold">
+                              BEDROCK UDP
                             </span>
+                            <span className="text-[11px] text-slate-400 font-mono truncate">
+                              → {tun.destination || localDest}
+                            </span>
+                            {tun.isDisabled && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[9px] font-bold">
+                                DISABLED
+                              </span>
+                            )}
+                          </div>
+                          {portPart && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(rawAddr, `${tun.id}-full`)}
+                              className="px-2 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 text-slate-300 text-[10px] font-semibold border border-dark-700 flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === `${tun.id}-full` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                              <span>{copiedKey === `${tun.id}-full` ? 'Copied' : 'Copy host:port'}</span>
+                            </button>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono">
-                          Forwards to {tun.destination || localDest}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="sm:col-span-2 p-2.5 rounded-lg bg-dark-950 border border-dark-750 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[9px] font-bold uppercase text-slate-500">Bedrock Server Address</div>
+                              <div className="font-mono font-bold text-xs text-white truncate">{hostPart}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => copyText(hostPart, `${tun.id}-host`)}
+                              className="px-2.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                            >
+                              {copiedKey === `${tun.id}-host` ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedKey === `${tun.id}-host` ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+
+                          <div className="p-2.5 rounded-lg bg-dark-950 border border-dark-750 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[9px] font-bold uppercase text-slate-500">Port (NOT 19132!)</div>
+                              <div className="font-mono font-bold text-xs text-cyan-400">{portPart || '19132'}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => copyText(portPart || '19132', `${tun.id}-port`)}
+                              className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/35 text-cyan-300 font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                            >
+                              {copiedKey === `${tun.id}-port` ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedKey === `${tun.id}-port` ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
                         </div>
+
+                        {portMismatch && (
+                          <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-start gap-1.5">
+                            <AlertTriangle size={13} className="text-amber-400 shrink-0 mt-0.5" />
+                            <span>
+                              This tunnel forwards to local port <strong>{destPort}</strong>, but your server uses port <strong>{server.port}</strong>. Update the tunnel&apos;s local port in Playit.gg to <code className="font-mono">{server.port}</code> so friends can connect.
+                            </span>
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => copyText(tun.displayAddress, tun.id)}
-                        className="px-3.5 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
-                      >
-                        {copiedKey === tun.id ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedKey === tun.id ? 'Copied!' : 'Copy Address'}</span>
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                   <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-400 font-mono px-1">
                     <span className="flex items-center gap-1">
                       <ArrowDownUp size={12} className="text-emerald-400" />
@@ -415,6 +485,14 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                 </div>
               )}
 
+              {/* Error banner even while online (surfaces daemon log errors) */}
+              {status.state !== 'error' && status.error && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2 text-[11px] text-amber-200">
+                  <AlertTriangle size={13} className="text-amber-400 shrink-0 mt-0.5" />
+                  <span className="font-mono break-all">{status.error}</span>
+                </div>
+              )}
+
               {/* Connected but no Bedrock tunnel created yet */}
               {status.state === 'online' && status.tunnels.length === 0 && (
                 <div className="p-4 rounded-xl bg-dark-900 border border-brand-500/30 flex flex-wrap items-center justify-between gap-3">
@@ -423,8 +501,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                       Agent Connected — Add Your Bedrock UDP Tunnel Once
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      In Playit dashboard, click <strong>Add Tunnel</strong> → type <strong>Minecraft Bedrock</strong> → local address{' '}
-                      <code className="text-brand-400 font-mono">{localDest}</code>. It will appear here automatically.
+                      In Playit dashboard, click <strong>Add Tunnel</strong> → choose <strong>Minecraft Bedrock</strong> (UDP, not Java!) → Local IP <code className="text-brand-400 font-mono">127.0.0.1</code> → Local Port <code className="text-brand-400 font-mono">{server.port}</code>. It will appear here automatically.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
