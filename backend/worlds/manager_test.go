@@ -9,13 +9,13 @@ import (
 	"levilamina-server-manager/backend/server"
 )
 
-func TestListWorlds_PurgesBedrockLevelWhenNotActive(t *testing.T) {
+func TestListWorlds_PreservesBedrockLevelWhenNotActive(t *testing.T) {
 	tempDir := t.TempDir()
 	worldsDir := filepath.Join(tempDir, "worlds")
 	_ = os.MkdirAll(filepath.Join(worldsDir, "World"), 0755)
 	_ = os.WriteFile(filepath.Join(worldsDir, "World", "levelname.txt"), []byte("World"), 0644)
 
-	// Create unwanted Bedrock level folder
+	// Existing Bedrock level folder (must never be deleted by a read-only ListWorlds call)
 	_ = os.MkdirAll(filepath.Join(worldsDir, "Bedrock level"), 0755)
 
 	// Setup server.properties with level-name=World
@@ -28,19 +28,22 @@ func TestListWorlds_PurgesBedrockLevelWhenNotActive(t *testing.T) {
 		t.Fatalf("ListWorlds failed: %v", err)
 	}
 
+	foundBedrock := false
 	for _, w := range list {
 		if w.Folder == "Bedrock level" || w.Name == "Bedrock level" {
-			t.Errorf("ListWorlds returned Bedrock level when active world is World")
+			foundBedrock = true
 		}
 	}
+	if !foundBedrock {
+		t.Errorf("expected read-only ListWorlds to preserve and report existing Bedrock level folder")
+	}
 
-	// Verify Bedrock level was purged from disk
-	if _, err := os.Stat(filepath.Join(worldsDir, "Bedrock level")); !os.IsNotExist(err) {
-		t.Errorf("expected Bedrock level to be purged from disk by ListWorlds")
+	if _, err := os.Stat(filepath.Join(worldsDir, "Bedrock level")); os.IsNotExist(err) {
+		t.Errorf("expected Bedrock level to be preserved on disk by ListWorlds")
 	}
 }
 
-func TestCreateWorldWithOptions_PurgesBedrockLevel(t *testing.T) {
+func TestCreateWorldWithOptions_PreservesBedrockLevel(t *testing.T) {
 	tempDir := t.TempDir()
 	worldsDir := filepath.Join(tempDir, "worlds")
 	_ = os.MkdirAll(filepath.Join(worldsDir, "Bedrock level"), 0755)
@@ -59,8 +62,8 @@ func TestCreateWorldWithOptions_PurgesBedrockLevel(t *testing.T) {
 		t.Fatalf("CreateWorldWithOptions failed: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(worldsDir, "Bedrock level")); !os.IsNotExist(err) {
-		t.Errorf("expected Bedrock level to be purged from disk")
+	if _, err := os.Stat(filepath.Join(worldsDir, "Bedrock level")); os.IsNotExist(err) {
+		t.Errorf("expected existing Bedrock level to be preserved when creating a new world")
 	}
 
 	// Verify server.properties has level-name=AdventureZone

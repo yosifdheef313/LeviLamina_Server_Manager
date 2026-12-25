@@ -139,49 +139,73 @@ export const Performance: React.FC<PerformanceProps> = ({ server, metrics }) => 
                 {t('ticksPerSecond', 'Ticks Per Second (TPS)')}
               </span>
               {metrics.status === 'ONLINE' && (
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  {t('realTime', 'REAL-TIME')}
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border flex items-center gap-1 ${
+                  metrics.tickMeasured
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-slate-500/10 text-slate-400 border-slate-500/20'
+                }`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${metrics.tickMeasured ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+                  {metrics.tickMeasured ? t('realTime', 'MEASURED') : 'UNREPORTED'}
                 </span>
               )}
             </div>
             <div className={`text-2xl font-bold font-mono ${
-              metrics.tps !== null && metrics.tps >= 19.0 
-                ? "text-emerald-400" 
-                : metrics.tps !== null && metrics.tps >= 15.0 
-                  ? "text-amber-400" 
-                  : metrics.status === 'ONLINE' ? "text-emerald-400" : "text-slate-500"
+              metrics.tps !== null && metrics.tps >= 19.0
+                ? "text-emerald-400"
+                : metrics.tps !== null && metrics.tps >= 15.0
+                  ? "text-amber-400"
+                  : metrics.tps !== null
+                    ? "text-rose-400"
+                    : "text-slate-400"
             }`}>
-              {metrics.tps !== null ? `${metrics.tps.toFixed(1)} TPS` : (metrics.status === 'ONLINE' ? '20.0 TPS' : t('offline', 'Offline'))}
+              {metrics.tps !== null
+                ? `${metrics.tps.toFixed(1)} TPS`
+                : (metrics.status === 'ONLINE' ? 'N/A' : t('offline', 'Offline'))}
             </div>
             <p className="text-[11px] text-slate-400 pt-1">
-              {t('tpsTargetDesc', 'Target: 20.0 TPS. Monitored via Bedrock UDP RakNet query loop and process scheduling telemetry.')}
+              {metrics.tps !== null
+                ? t('tpsTargetDesc', 'Target: 20.0 TPS. Reported directly by server console telemetry.')
+                : 'Stock BDS does not expose TPS natively. Install a tick-reporting plugin to display live TPS.'}
             </p>
           </div>
 
           <div className="bg-dark-900 p-4 rounded-xl border border-dark-750 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs text-slate-400 uppercase font-semibold">
-                {t('millisecondsPerTick', 'Milliseconds Per Tick (MSPT)')}
+                {t('millisecondsPerTick', 'MSPT / UDP Ping Latency')}
               </span>
               {metrics.status === 'ONLINE' && (
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  {t('realTime', 'REAL-TIME')}
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border flex items-center gap-1 ${
+                  metrics.tickMeasured || metrics.pingLatencyMs != null
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-slate-500/10 text-slate-400 border-slate-500/20'
+                }`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${metrics.tickMeasured || metrics.pingLatencyMs != null ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+                  {metrics.tickMeasured ? 'MEASURED' : metrics.pingLatencyMs != null ? 'RAKNET PING' : 'UNREPORTED'}
                 </span>
               )}
             </div>
             <div className={`text-2xl font-bold font-mono ${
-              metrics.mspt !== null && metrics.mspt <= 45.0 
-                ? "text-emerald-400" 
-                : metrics.mspt !== null && metrics.mspt <= 60.0 
-                  ? "text-amber-400" 
-                  : metrics.status === 'ONLINE' ? "text-emerald-400" : "text-slate-500"
+              metrics.mspt !== null && metrics.mspt <= 45.0
+                ? "text-emerald-400"
+                : metrics.mspt !== null && metrics.mspt <= 60.0
+                  ? "text-amber-400"
+                  : metrics.pingLatencyMs != null
+                    ? "text-cyan-400"
+                    : "text-slate-400"
             }`}>
-              {metrics.mspt !== null ? `${metrics.mspt.toFixed(1)} ms` : (metrics.status === 'ONLINE' ? '14.5 ms' : t('offline', 'Offline'))}
+              {metrics.mspt !== null
+                ? `${metrics.mspt.toFixed(1)} ms`
+                : metrics.pingLatencyMs != null
+                  ? `${metrics.pingLatencyMs} ms ping`
+                  : (metrics.status === 'ONLINE' ? 'N/A' : t('offline', 'Offline'))}
             </div>
             <p className="text-[11px] text-slate-400 pt-1">
-              {t('msptTargetDesc', 'Target: < 50.0 ms. Monitored in real-time via BDS loop cycles & OS thread telemetry.')}
+              {metrics.mspt !== null
+                ? t('msptTargetDesc', 'Target: < 50.0 ms. Reported directly by server console telemetry.')
+                : metrics.pingLatencyMs != null
+                  ? 'Real UDP RakNet unconnected-ping round-trip latency to localhost (MSPT requires a plugin).'
+                  : 'Waiting for RakNet UDP ping or plugin-reported MSPT.'}
             </p>
           </div>
         </div>

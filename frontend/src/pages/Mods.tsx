@@ -56,6 +56,8 @@ export const Mods: React.FC<ModsProps> = ({
   const [loading, setLoading] = useState(false);
   const [lipInstalled, setLipInstalled] = useState(false);
   const [lipVersion, setLipVersion] = useState('');
+  const [lipLatestVersion, setLipLatestVersion] = useState('');
+  const [lipNeedsUpdate, setLipNeedsUpdate] = useState(false);
   const [pkgInput, setPkgInput] = useState('github.com/LiteLDev/LeviOptimize');
   const [installingLip, setInstallingLip] = useState(false);
   const [installingTooth, setInstallingTooth] = useState<string | null>(null);
@@ -64,10 +66,14 @@ export const Mods: React.FC<ModsProps> = ({
   // Bedrinth catalog state
   const [bedrinthPackages, setBedrinthPackages] = useState<BedrinthPackage[]>([]);
   const [bedrinthLoading, setBedrinthLoading] = useState(false);
+  const [bedrinthError, setBedrinthError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string>('all');
+  const [serverOnlyFilter, setServerOnlyFilter] = useState(false);
   const [sortBy, setSortBy] = useState<'stars' | 'updated' | 'name'>('stars');
   const [selectedVersions, setSelectedVersions] = useState<Record<string, string>>({});
+  const [loadedVersions, setLoadedVersions] = useState<Record<string, string[]>>({});
+  const [loadingVersionsFor, setLoadingVersionsFor] = useState<string | null>(null);
 
   // Config editor state
   const [selectedModConfig, setSelectedModConfig] = useState<{ name: string; path: string; config: any } | null>(null);
@@ -75,6 +81,16 @@ export const Mods: React.FC<ModsProps> = ({
 
   useEffect(() => {
     loadBedrinthPackages();
+    if (window.runtime?.EventsOn) {
+      const off = window.runtime.EventsOn('lip:status', (data: any) => {
+        if (data?.status === 'ready') {
+          setLipInstalled(true);
+          if (data.version) setLipVersion(data.version);
+          setLipNeedsUpdate(false);
+        }
+      });
+      return () => { if (typeof off === 'function') off(); };
+    }
   }, []);
 
   useEffect(() => {
@@ -86,14 +102,32 @@ export const Mods: React.FC<ModsProps> = ({
 
   const loadBedrinthPackages = async () => {
     setBedrinthLoading(true);
+    setBedrinthError(null);
     try {
       const list = await Api.getBedrinthPackages();
       setBedrinthPackages(Array.isArray(list) ? list : []);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load Bedrinth packages:", err);
       setBedrinthPackages([]);
+      setBedrinthError(err?.message || String(err));
     } finally {
       setBedrinthLoading(false);
+    }
+  };
+
+  const handleLoadPackageVersions = async (tooth: string) => {
+    if (loadingVersionsFor === tooth) return;
+    setLoadingVersionsFor(tooth);
+    try {
+      const vers = await Api.getBedrinthPackageVersions(tooth);
+      if (vers.length > 0) {
+        setLoadedVersions(prev => ({ ...prev, [tooth]: vers }));
+        setSelectedVersions(prev => ({ ...prev, [tooth]: prev[tooth] || vers[0] }));
+      }
+    } catch (err: any) {
+      showDialog({ title: 'Version Fetch Failed', message: err?.message || String(err), type: 'warning' });
+    } finally {
+      setLoadingVersionsFor(null);
     }
   };
 
@@ -120,6 +154,8 @@ export const Mods: React.FC<ModsProps> = ({
       const res = await Api.checkLipStatus(server.id);
       setLipInstalled(res.installed);
       setLipVersion(res.version);
+      setLipLatestVersion(res.latestVersion || '');
+      setLipNeedsUpdate(Boolean(res.needsUpdate));
     } catch (err) {
       console.error("Failed to check LIP status:", err);
     }
@@ -161,11 +197,18 @@ export const Mods: React.FC<ModsProps> = ({
   const handleInstallLip = async () => {
     setInstallingLip(true);
     try {
-      await Api.installLip();
-      await checkLip();
-      alert("LIP package manager installed successfully!");
+      const st = await Api.ensureLipReady(server?.id || '');
+      setLipInstalled(st.installed);
+      setLipVersion(st.version);
+      setLipLatestVersion(st.latestVersion || '');
+      setLipNeedsUpdate(Boolean(st.needsUpdate));
+      showDialog({
+        title: 'LIP Ready',
+        message: st.installed ? `LIP ${st.version} is installed and up to date.` : 'Could not verify LIP installation.',
+        type: st.installed ? 'success' : 'warning',
+      });
     } catch (err: any) {
-      alert("Failed to install LIP: " + err.message);
+      showDialog({ title: 'LIP Update Failed', message: err?.message || String(err), type: 'error' });
     } finally {
       setInstallingLip(false);
     }
@@ -376,13 +419,18 @@ export const Mods: React.FC<ModsProps> = ({
     return pkgs.filter(pkg => {
       if (!pkg) return false;
       const tags = Array.isArray(pkg.tags) ? pkg.tags : [];
-      // 1. Tag filter
+      // 1. Server-only filter (v5 metadata)
+      if (serverOnlyFilter && Array.isArray(pkg.side) && pkg.side.length > 0) {
+        if (!pkg.side.some(s => String(s).toLowerCase() === 'server')) return false;
+      }
+
+      // 2. Tag filter
       if (selectedTag === 'mod' && !tags.some(t => t && t.toLowerCase().includes('mod'))) return false;
       if (selectedTag === 'plugin' && !tags.some(t => t && t.toLowerCase().includes('plugin'))) return false;
       if (selectedTag === 'lib' && !tags.some(t => t && t.toLowerCase().includes('lib'))) return false;
       if (selectedTag === 'tool' && !tags.some(t => t && (t.toLowerCase().includes('tool') || t.toLowerCase().includes('cli')))) return false;
 
-      // 2. Search query
+      // 3. Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = (pkg.name || '').toLowerCase().includes(q);
@@ -398,7 +446,7 @@ export const Mods: React.FC<ModsProps> = ({
       if (sortBy === 'updated') return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
       return (a.name || '').localeCompare(b.name || '');
     });
-  }, [bedrinthPackages, searchQuery, selectedTag, sortBy]);
+  }, [bedrinthPackages, searchQuery, selectedTag, serverOnlyFilter, sortBy]);
 
   const formatDate = (isoStr: string) => {
     try {
@@ -418,7 +466,7 @@ export const Mods: React.FC<ModsProps> = ({
             <h1 className="text-xl font-bold text-slate-100 uppercase tracking-tight">{t('modsManagerTitle', 'Mods & Plugins Manager')}</h1>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            {t('modsManagerSubtitle', 'Browse and install verified LeviLamina mods, plugins, and libraries directly from pkg.levimc.org.')}
+            {t('modsManagerSubtitle', 'Browse and install verified LeviLamina mods, plugins, and libraries directly from levimc.org/mods.')}
           </p>
         </div>
 
@@ -494,9 +542,9 @@ export const Mods: React.FC<ModsProps> = ({
         {activeTab === 'bedrinth' && (
         <div className="space-y-4 stagger-settle">
           {/* Controls: Search, Tag Filters, Sorting */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-dark-850 p-3.5 rounded-2xl border border-dark-750">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-dark-850 p-3.5 rounded-2xl border border-dark-750">
             {/* Search Input */}
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-[200px]">
               <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -516,7 +564,7 @@ export const Mods: React.FC<ModsProps> = ({
             </div>
 
             {/* Tag Filter Pills */}
-            <div className="flex items-center gap-1.5 p-1 bg-dark-900/80 rounded-2xl border border-dark-750/70 overflow-x-auto">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-dark-900/80 rounded-2xl border border-dark-750/70">
               {[
                 { id: 'all', label: t('filterAll', 'All') },
                 { id: 'mod', label: t('filterMods', 'Mods') },
@@ -538,6 +586,20 @@ export const Mods: React.FC<ModsProps> = ({
               ))}
             </div>
 
+            {/* Server-Compatible Toggle */}
+            <button
+              type="button"
+              onClick={() => setServerOnlyFilter(!serverOnlyFilter)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border whitespace-nowrap transition-all cursor-pointer ${
+                serverOnlyFilter
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-dark-900 text-slate-400 border-dark-700 hover:text-slate-200'
+              }`}
+              title="Filter to packages declaring dedicated server support"
+            >
+              {serverOnlyFilter ? 'Server Only: ON' : 'Server Only'}
+            </button>
+
             {/* Sort Selector */}
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">{t('sort', 'Sort:')}</span>
@@ -558,10 +620,10 @@ export const Mods: React.FC<ModsProps> = ({
           {/* Results count banner */}
           <div className="flex items-center justify-between px-1 text-xs text-slate-400">
             <span>
-              {t('mods.showing', 'Showing')} <strong className="text-slate-200">{(filteredPackages || []).length}</strong> {t('mods.packagesFrom', 'packages from')} <strong className="text-brand-400">pkg.levimc.org</strong>
+              {t('mods.showing', 'Showing')} <strong className="text-slate-200">{(filteredPackages || []).length}</strong> {t('mods.packagesFrom', 'packages from')} <strong className="text-brand-400">levimc.org/mods</strong>
             </span>
             <button
-              onClick={() => openUrl("https://pkg.levimc.org/")}
+              onClick={() => openUrl("https://levimc.org/mods/")}
               className="hover:text-brand-400 flex items-center gap-1 text-[11px] transition-colors"
             >
               <span>{t('mods.visitBedrinth', 'Visit Bedrinth Web')}</span>
@@ -569,13 +631,35 @@ export const Mods: React.FC<ModsProps> = ({
             </button>
           </div>
 
+          {/* Explicit Bedrinth Load Error Banner */}
+          {bedrinthError && (
+            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="font-bold text-rose-300 flex items-center gap-2">
+                  <AlertTriangle size={15} />
+                  <span>{parseFriendlyError(bedrinthError).title}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 font-mono text-[10px]">{parseFriendlyError(bedrinthError).code || 'ERR_PKG_INDEX_UNAVAILABLE'}</span>
+                </div>
+                <p className="text-rose-200/80">{parseFriendlyError(bedrinthError).message}</p>
+                <p className="text-[10px] text-slate-400 font-mono break-all">{bedrinthError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={loadBedrinthPackages}
+                className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <RotateCw size={13} /> Retry
+              </button>
+            </div>
+          )}
+
           {/* Loading state */}
           {bedrinthLoading && (bedrinthPackages || []).length === 0 ? (
             <div className="py-20 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-3">
               <RotateCw size={24} className="animate-spin text-brand-400" />
-              <span>{t('mods.fetchingIndex', 'Fetching package index from Bedrinth (pkg.levimc.org)...')}</span>
+              <span>{t('mods.fetchingIndex', 'Fetching package index from levimc.org/api/v5/mods...')}</span>
             </div>
-          ) : (filteredPackages || []).length === 0 ? (
+          ) : bedrinthError && (bedrinthPackages || []).length === 0 ? null : (filteredPackages || []).length === 0 ? (
             <div className="launcher-card rounded-2xl p-12 text-center text-slate-400 text-xs border border-white/[0.07] space-y-3">
               <p>{t('noModsFound', 'No packages match your search or filter criteria.')}</p>
               <button
@@ -594,10 +678,11 @@ export const Mods: React.FC<ModsProps> = ({
               {(filteredPackages || []).map((pkg) => {
                 const isInstalled = isToothInstalled(pkg.tooth, pkg.name);
                 const isDownloading = installingTooth === pkg.tooth;
-                const versions = Array.isArray(pkg.versions) ? pkg.versions : [];
-                const currentVersion = selectedVersions[pkg.tooth] || versions[0] || 'latest';
+                const versions = loadedVersions[pkg.tooth] || (Array.isArray(pkg.versions) ? pkg.versions : []);
+                const currentVersion = selectedVersions[pkg.tooth] || versions[0] || '';
                 const compat = checkBedrinthPackageCompatibility(pkg, server, currentVersion);
                 const tags = Array.isArray(pkg.tags) ? pkg.tags : [];
+                const sides = Array.isArray(pkg.side) ? pkg.side : [];
 
                 return (
                   <div
@@ -667,8 +752,20 @@ export const Mods: React.FC<ModsProps> = ({
                         </div>
                       )}
 
-                      {/* Tags row */}
+                      {/* Tags & Side Badges row */}
                       <div className="flex flex-wrap items-center gap-1.5 mt-3">
+                        {sides.map((sd, idx) => (
+                          <span
+                            key={`side-${idx}`}
+                            className={`px-2 py-0.5 rounded-md text-[9px] font-bold uppercase border ${
+                              sd.toLowerCase() === 'server'
+                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                                : 'bg-sky-500/10 text-sky-400 border-sky-500/25'
+                            }`}
+                          >
+                            {sd}
+                          </span>
+                        ))}
                         {tags.slice(0, 3).map((tag, idx) => (
                           <span
                             key={idx}
@@ -677,6 +774,11 @@ export const Mods: React.FC<ModsProps> = ({
                             {tag.replace('platform:', '').replace('type:', '')}
                           </span>
                         ))}
+                        {typeof pkg.downloads === 'number' && pkg.downloads > 0 && (
+                          <span className="text-[10px] text-slate-500 font-mono">
+                            ↓ {pkg.downloads.toLocaleString()}
+                          </span>
+                        )}
                         {pkg.updatedAt && (
                           <span className="text-[10px] text-slate-500 ml-auto flex items-center gap-1">
                             <Calendar size={10} />
@@ -688,33 +790,41 @@ export const Mods: React.FC<ModsProps> = ({
 
                     {/* Bottom Action Footer */}
                     <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2">
-                      {/* Version selector dropdown if multiple versions exist */}
-                      {Array.isArray(pkg.versions) && pkg.versions.length > 1 ? (
+                      {/* Version selector dropdown or lazy version loader */}
+                      {versions.length > 1 ? (
                         <CustomSelect
                           value={currentVersion}
                           onChange={(ver) => setSelectedVersions({ ...selectedVersions, [pkg.tooth]: String(ver) })}
-                          options={pkg.versions.map((ver) => ({
+                          options={versions.map((ver) => ({
                             value: ver,
                             label: `v${ver}`,
                           }))}
-                          triggerClassName="py-1 px-2.5 text-[11px] font-mono min-w-[85px] max-w-[105px]"
+                          triggerClassName="py-1 px-2.5 text-[11px] font-mono min-w-[85px] max-w-[115px]"
                           menuClassName="min-w-[95px]"
                           placement="top"
                           placeholder={t('version', 'Version')}
                         />
+                      ) : versions.length === 1 ? (
+                        <span className="text-[10px] text-slate-400 font-mono">v{versions[0]}</span>
                       ) : (
-                        <span className="text-[10px] text-slate-500 font-mono">
-                          v{(Array.isArray(pkg.versions) && pkg.versions[0]) || "latest"}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleLoadPackageVersions(pkg.tooth)}
+                          disabled={loadingVersionsFor === pkg.tooth}
+                          className="text-[10px] font-mono text-brand-400 hover:text-brand-300 px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] transition-colors cursor-pointer"
+                          title="Fetch published server-compatible versions"
+                        >
+                          {loadingVersionsFor === pkg.tooth ? 'Loading...' : 'Versions ▾'}
+                        </button>
                       )}
 
                       <div className="flex items-center gap-1.5 ml-auto">
                         {/* Bedrinth web page link button */}
                         <button
                           type="button"
-                          onClick={() => openUrl(`https://pkg.levimc.org/packages/${pkg.tooth}`)}
+                          onClick={() => openUrl(pkg.projectUrl || `https://levimc.org/mods/${pkg.tooth}/`)}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-all"
-                          title={t('mods.viewOnPkg', 'View on pkg.levimc.org')}
+                          title={t('mods.viewOnPkg', 'View on levimc.org')}
                         >
                           <ExternalLink size={14} />
                         </button>
@@ -981,50 +1091,51 @@ export const Mods: React.FC<ModsProps> = ({
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <h2 className="text-sm font-bold text-slate-100 uppercase tracking-wider">{t('lipPackageManager', 'LIP Package Manager CLI')}</h2>
-                  {lipInstalled ? (
+                  {lipInstalled && !lipNeedsUpdate ? (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-                      <CheckCircle2 size={11} /> {t('installed', 'Installed')} ({lipVersion})
+                      <CheckCircle2 size={11} /> {t('installed', 'Up to Date')} ({lipVersion})
+                    </span>
+                  ) : lipInstalled && lipNeedsUpdate ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                      Update Required ({lipVersion} → {lipLatestVersion || 'latest'})
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                      {t('inactive', 'Not Installed')}
+                      Auto-Installing Required
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-400 max-w-xl">
-                  {t('lipManagerDesc', 'LIP (LeviLamina Package Manager) allows executing manual tooth package installs, updates, and custom tooth specifications.')}
+                  LIP is required and managed automatically: the app checks GitHub releases on startup and before package operations, verifies SHA-256 checksums, and keeps it updated.
                 </p>
               </div>
 
-              <div>
-                {!lipInstalled ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={handleInstallLip}
+                  disabled={installingLip}
+                  className="px-3.5 py-2 rounded-xl bg-dark-800 hover:bg-dark-750 text-slate-200 border border-dark-700 font-bold text-xs transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                >
+                  <RotateCw size={13} className={installingLip ? 'animate-spin' : ''} />
+                  {installingLip ? 'Updating LIP...' : 'Check / Repair LIP'}
+                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={pkgInput}
+                    onChange={(e) => setPkgInput(e.target.value)}
+                    placeholder={t('mods.repoPlaceholder', 'e.g. github.com/LiteLDev/LeviOptimize')}
+                    className="bg-dark-900 border border-dark-700 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500 w-64 font-mono"
+                  />
                   <button
-                    onClick={handleInstallLip}
-                    disabled={installingLip}
-                    className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-slate-950 font-bold text-xs transition-all shadow-md shadow-brand-500/20 flex items-center gap-1.5 active:scale-95"
+                    onClick={handleInstallPackage}
+                    disabled={installingTooth !== null}
+                    className="px-4 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-slate-950 font-bold text-xs transition-all flex items-center gap-1.5 shadow active:scale-95 cursor-pointer"
                   >
-                    {installingLip ? <span>{t('loading', 'Installing...')}</span> : <Download size={14} />}
-                    {t('installLipBinary', 'Install LIP Binary')}
+                    {installingTooth ? <span>{t('loading', 'Installing...')}</span> : <Download size={13} />}
+                    {t('install', 'Install')}
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={pkgInput}
-                      onChange={(e) => setPkgInput(e.target.value)}
-                      placeholder={t('mods.repoPlaceholder', 'e.g. github.com/LiteLDev/LeviOptimize')}
-                      className="bg-dark-900 border border-dark-700 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500 w-64 font-mono"
-                    />
-                    <button
-                      onClick={handleInstallPackage}
-                      disabled={installingTooth !== null}
-                      className="px-4 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-slate-950 font-bold text-xs transition-all flex items-center gap-1.5 shadow active:scale-95"
-                    >
-                      {installingTooth ? <span>{t('loading', 'Installing...')}</span> : <Download size={13} />}
-                      {t('install', 'Install')}
-                    </button>
-                  </div>
-                )}
+                </div>
               </div>
             </div>
           </div>

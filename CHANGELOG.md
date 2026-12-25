@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Deduplicated `EMB1` Backup Repository**: Content-addressed 1 MiB chunk store with per-chunk zlib compression (levels 0–9, default 3), raw fallback for incompressible data, SHA-256 integrity verification (`full`/`recover`), atomic staging restores, standalone `.zip` export, backup pinning, and ref-counted garbage collection while preserving legacy `.zip` restores.
+- **Structured Error Codes & Auto-Fix Diagnostics**: Added `ERR_*` diagnostic engine (VC++ runtime, LIP version, paths, write permissions, disk space, server binaries, `server.properties`, UDP port, loopback exemption, and network reachability) plus error-code badges and one-click **Auto-Fix** actions across toasts and Settings.
+- **Automatic In-App Self-Update**: Downloads the standalone `LeviLaminaServerManager.exe` asset directly from GitHub Releases, verifies SHA-256, replaces the running binary in place (elevating only when needed), and restarts automatically without launching a setup wizard.
+- **Scale-Safe Frameless Window Resize Handles**: Added `ResizeHandles` so dragging any window border or corner works accurately across every GUI scale from 75% to 150%.
+
+### Changed
+
+- **Mandatory Dynamic LIP Management**: `lip` now checks the latest `LiteLDev/lip` release dynamically, verifies SHA-256 checksums, validates `--version` on the staged binary before swapping, and automatically installs or updates on startup and before package operations.
+- **Continuous GUI Size Scale Slider**: Replaced fixed preset steps with a smooth `75%`–`150%` slider (`0.5%` step), direct numeric input, Reset button, and improved card/filter-bar wrapping at high zoom levels.
+- **Live Telemetry Honesty**: Removed fabricated TPS/MSPT jitter; unmeasured metrics now show `N/A` / `UNREPORTED` with real UDP RakNet ping latency when available.
+- **Dynamic Version Labels**: Replaced hardcoded `v2.0.0` labels with live backend version (`v1.2.0`).
+
+### Fixed
+
+- **Bedrinth Catalog Index (v5)**: Switched from dead `lipr.levimc.org` / `pkg.levimc.org` endpoints to `https://levimc.org/api/v5/mods/index.json` (`https://levimc.org/mods/`), added v5 `versions[].variants` parsing (preferring `server` + `win-x64` versions), explicit error banner with Retry, `server`/`client` badges, download counts, and a `Server Only` filter.
+- **Process & Data Safety**: Attached a Win32 Job Object to BDS processes (replacing global `taskkill /IM`), removed silent `"Bedrock level"` directory deletions and forced `allow-cheats=true` overrides, fixed `LoopbackExemption` typo, tightened archive extraction checks, replaced destructive cache purge with `ClearCacheOnly()`, and eliminated double-quit race on exit.
+
 ## [1.1.1] - 2026-09-29
 
 ### Added
@@ -51,7 +72,8 @@ The first public release of LeviLamina Server Manager!
 - Windows Job Object integration to keep child server processes tied to the manager and prevent orphaned background tasks.
 - Multilingual support including English and Arabic.
 
-[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/releases/tag/v1.0.0

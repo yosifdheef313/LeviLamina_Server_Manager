@@ -117,32 +117,40 @@ type WorldPackRecord struct {
 	Description string `json:"description,omitempty"`
 }
 
-// Backup represents a server/world backup archive
+// Backup represents a server/world backup archive or deduplicated snapshot
 type Backup struct {
-	ID          string    `json:"id"`
-	ServerID    string    `json:"serverId"`
-	ServerName  string    `json:"serverName"`
-	FileName    string    `json:"fileName"`
-	FilePath    string    `json:"filePath"`
-	CreatedAt   time.Time `json:"createdAt"`
-	SizeBytes   int64     `json:"sizeBytes"`
-	Type        string    `json:"type"` // "FULL", "WORLD", "PRE_UPDATE", "PRE_INSTALL"
-	Description string    `json:"description"`
-	WorldName   string    `json:"worldName,omitempty"`
+	ID               string    `json:"id"`
+	ServerID         string    `json:"serverId"`
+	ServerName       string    `json:"serverName"`
+	FileName         string    `json:"fileName"`
+	FilePath         string    `json:"filePath"`
+	CreatedAt        time.Time `json:"createdAt"`
+	SizeBytes        int64     `json:"sizeBytes"`
+	RawSizeBytes     int64     `json:"rawSizeBytes,omitempty"`
+	StoredSizeBytes  int64     `json:"storedSizeBytes,omitempty"`
+	CompressionLevel int       `json:"compressionLevel,omitempty"`
+	Format           string    `json:"format,omitempty"` // "emb1" or "zip"
+	Type             string    `json:"type"`             // "FULL", "WORLD", "PRE_UPDATE", "PRE_INSTALL"
+	Description      string    `json:"description"`
+	WorldName        string    `json:"worldName,omitempty"`
+	Verification     string    `json:"verification,omitempty"`
+	Pinned           bool      `json:"pinned,omitempty"`
 }
 
 // ServerMetrics represents real-time telemetry
 type ServerMetrics struct {
-	Status        ServerStatus `json:"status"`
-	PID           int          `json:"pid"`
-	CPUPercent    float64      `json:"cpuPercent"`
+	Status           ServerStatus `json:"status"`
+	PID              int          `json:"pid"`
+	CPUPercent       float64      `json:"cpuPercent"`
 	MemoryMB         float64      `json:"memoryMB"`
 	TotalSystemMemMB float64      `json:"totalSystemMemMB"`
 	UptimeSeconds    int64        `json:"uptimeSeconds"`
-	PlayerCount   int          `json:"playerCount"`
-	MaxPlayers    int          `json:"maxPlayers"`
-	TPS           *float64     `json:"tps"`  // nil if unavailable
-	MSPT          *float64     `json:"mspt"` // nil if unavailable
+	PlayerCount      int          `json:"playerCount"`
+	MaxPlayers       int          `json:"maxPlayers"`
+	TPS              *float64     `json:"tps"`  // nil if unavailable / not reported by engine or plugin
+	MSPT             *float64     `json:"mspt"` // nil if unavailable / not reported by engine or plugin
+	PingLatencyMs    *int         `json:"pingLatencyMs,omitempty"`
+	TickMeasured     bool         `json:"tickMeasured,omitempty"`
 }
 
 // CompatibilityStatus represents compatibility severity
@@ -211,9 +219,11 @@ type WorldCreateOptions struct {
 
 // LipStatus represents the installation and version status of LIP
 type LipStatus struct {
-	Installed  bool   `json:"installed"`
-	Version    string `json:"version"`
-	BinaryPath string `json:"binaryPath,omitempty"`
+	Installed     bool   `json:"installed"`
+	Version       string `json:"version"`
+	LatestVersion string `json:"latestVersion,omitempty"`
+	NeedsUpdate   bool   `json:"needsUpdate,omitempty"`
+	BinaryPath    string `json:"binaryPath,omitempty"`
 }
 
 // PlayerPermission levels for Bedrock
@@ -297,16 +307,64 @@ type WorldOptions struct {
 	EmitServerTelemetry                bool   `json:"emitServerTelemetry"`
 }
 
-// BedrinthPackage represents a package indexed on Bedrinth (pkg.levimc.org / lipr.levimc.org)
+// BedrinthPackage represents a package indexed on LeviMC Bedrinth (levimc.org/api/v5/mods/)
 type BedrinthPackage struct {
-	Tooth       string   `json:"tooth"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	AvatarURL   string   `json:"avatarUrl"`
-	Tags        []string `json:"tags"`
-	Stars       int      `json:"stars"`
-	UpdatedAt   string   `json:"updatedAt"`
-	Versions    []string `json:"versions"`
+	Tooth        string            `json:"tooth"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description"`
+	Owner        string            `json:"owner,omitempty"`
+	AvatarURL    string            `json:"avatarUrl"`
+	ProjectURL   string            `json:"projectUrl,omitempty"`
+	DetailURL    string            `json:"detailUrl,omitempty"`
+	Tags         []string          `json:"tags"`
+	Kinds        []string          `json:"kinds,omitempty"`
+	Side         []string          `json:"side,omitempty"`
+	Platform     []string          `json:"platform,omitempty"`
+	GameVersions []string          `json:"gameVersions,omitempty"`
+	Deps         map[string]string `json:"deps,omitempty"`
+	Stars        int               `json:"stars"`
+	Downloads    int               `json:"downloads,omitempty"`
+	License      string            `json:"license,omitempty"`
+	UpdatedAt    string            `json:"updatedAt"`
+	Versions     []string          `json:"versions"`
+}
+
+// AppUpdateInfo describes an available update for LeviLamina Server Manager itself
+type AppUpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	ReleaseNotes   string `json:"releaseNotes,omitempty"`
+	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	AssetName      string `json:"assetName,omitempty"`
+	AssetURL       string `json:"assetUrl,omitempty"`
+	AssetSize      int64  `json:"assetSize,omitempty"`
+	AssetSHA256    string `json:"assetSha256,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// DiagnosticCheck describes a single structured health check result
+type DiagnosticCheck struct {
+	Code       string            `json:"code"`
+	Category   string            `json:"category"` // "runtime", "network", "storage", "server", "tooling"
+	Title      string            `json:"title"`
+	Status     string            `json:"status"` // "ok", "warn", "fail", "skip"
+	Message    string            `json:"message"`
+	Detail     string            `json:"detail,omitempty"`
+	AutoFixable bool             `json:"autoFixable"`
+	FixLabel   string            `json:"fixLabel,omitempty"`
+	Params     map[string]string `json:"params,omitempty"`
+}
+
+// DiagnosticReport contains full environment & server diagnostics
+type DiagnosticReport struct {
+	CheckedAt string            `json:"checkedAt"`
+	ServerID  string            `json:"serverId,omitempty"`
+	IsAdmin   bool              `json:"isAdmin"`
+	Checks    []DiagnosticCheck `json:"checks"`
+	FailCount int               `json:"failCount"`
+	WarnCount int               `json:"warnCount"`
 }
 
 // ComponentUpdate describes an update available for a dependency or mod
@@ -333,6 +391,7 @@ type UpdateCheckReport struct {
 	LoaderVersion     ComponentUpdate   `json:"loaderVersion"`
 	LipVersion        ComponentUpdate   `json:"lipVersion"`
 	ModUpdates        []ComponentUpdate `json:"modUpdates"`
+	AppUpdate         *AppUpdateInfo    `json:"appUpdate,omitempty"`
 	TotalUpdatesCount int               `json:"totalUpdatesCount"`
 }
 

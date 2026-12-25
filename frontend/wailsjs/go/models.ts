@@ -394,6 +394,38 @@ export namespace models {
 		    return a;
 		}
 	}
+	export class AppUpdateInfo {
+	    currentVersion: string;
+	    latestVersion: string;
+	    hasUpdate: boolean;
+	    releaseNotes?: string;
+	    releaseUrl?: string;
+	    assetName?: string;
+	    assetUrl?: string;
+	    assetSize?: number;
+	    assetSha256?: string;
+	    publishedAt?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppUpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.currentVersion = source["currentVersion"];
+	        this.latestVersion = source["latestVersion"];
+	        this.hasUpdate = source["hasUpdate"];
+	        this.releaseNotes = source["releaseNotes"];
+	        this.releaseUrl = source["releaseUrl"];
+	        this.assetName = source["assetName"];
+	        this.assetUrl = source["assetUrl"];
+	        this.assetSize = source["assetSize"];
+	        this.assetSha256 = source["assetSha256"];
+	        this.publishedAt = source["publishedAt"];
+	        this.error = source["error"];
+	    }
+	}
 	export class Backup {
 	    id: string;
 	    serverId: string;
@@ -403,9 +435,15 @@ export namespace models {
 	    // Go type: time
 	    createdAt: any;
 	    sizeBytes: number;
+	    rawSizeBytes?: number;
+	    storedSizeBytes?: number;
+	    compressionLevel?: number;
+	    format?: string;
 	    type: string;
 	    description: string;
 	    worldName?: string;
+	    verification?: string;
+	    pinned?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Backup(source);
@@ -420,9 +458,15 @@ export namespace models {
 	        this.filePath = source["filePath"];
 	        this.createdAt = this.convertValues(source["createdAt"], null);
 	        this.sizeBytes = source["sizeBytes"];
+	        this.rawSizeBytes = source["rawSizeBytes"];
+	        this.storedSizeBytes = source["storedSizeBytes"];
+	        this.compressionLevel = source["compressionLevel"];
+	        this.format = source["format"];
 	        this.type = source["type"];
 	        this.description = source["description"];
 	        this.worldName = source["worldName"];
+	        this.verification = source["verification"];
+	        this.pinned = source["pinned"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -486,9 +530,19 @@ export namespace models {
 	    tooth: string;
 	    name: string;
 	    description: string;
+	    owner?: string;
 	    avatarUrl: string;
+	    projectUrl?: string;
+	    detailUrl?: string;
 	    tags: string[];
+	    kinds?: string[];
+	    side?: string[];
+	    platform?: string[];
+	    gameVersions?: string[];
+	    deps?: Record<string, string>;
 	    stars: number;
+	    downloads?: number;
+	    license?: string;
 	    updatedAt: string;
 	    versions: string[];
 	
@@ -501,9 +555,19 @@ export namespace models {
 	        this.tooth = source["tooth"];
 	        this.name = source["name"];
 	        this.description = source["description"];
+	        this.owner = source["owner"];
 	        this.avatarUrl = source["avatarUrl"];
+	        this.projectUrl = source["projectUrl"];
+	        this.detailUrl = source["detailUrl"];
 	        this.tags = source["tags"];
+	        this.kinds = source["kinds"];
+	        this.side = source["side"];
+	        this.platform = source["platform"];
+	        this.gameVersions = source["gameVersions"];
+	        this.deps = source["deps"];
 	        this.stars = source["stars"];
+	        this.downloads = source["downloads"];
+	        this.license = source["license"];
 	        this.updatedAt = source["updatedAt"];
 	        this.versions = source["versions"];
 	    }
@@ -704,6 +768,74 @@ export namespace models {
 	        this.message = source["message"];
 	    }
 	}
+	export class DiagnosticCheck {
+	    code: string;
+	    category: string;
+	    title: string;
+	    status: string;
+	    message: string;
+	    detail?: string;
+	    autoFixable: boolean;
+	    fixLabel?: string;
+	    params?: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticCheck(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.category = source["category"];
+	        this.title = source["title"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.detail = source["detail"];
+	        this.autoFixable = source["autoFixable"];
+	        this.fixLabel = source["fixLabel"];
+	        this.params = source["params"];
+	    }
+	}
+	export class DiagnosticReport {
+	    checkedAt: string;
+	    serverId?: string;
+	    isAdmin: boolean;
+	    checks: DiagnosticCheck[];
+	    failCount: number;
+	    warnCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.checkedAt = source["checkedAt"];
+	        this.serverId = source["serverId"];
+	        this.isAdmin = source["isAdmin"];
+	        this.checks = this.convertValues(source["checks"], DiagnosticCheck);
+	        this.failCount = source["failCount"];
+	        this.warnCount = source["warnCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ExtensionManifest {
 	    id: string;
 	    name: string;
@@ -795,6 +927,8 @@ export namespace models {
 	export class LipStatus {
 	    installed: boolean;
 	    version: string;
+	    latestVersion?: string;
+	    needsUpdate?: boolean;
 	    binaryPath?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -805,6 +939,8 @@ export namespace models {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.installed = source["installed"];
 	        this.version = source["version"];
+	        this.latestVersion = source["latestVersion"];
+	        this.needsUpdate = source["needsUpdate"];
 	        this.binaryPath = source["binaryPath"];
 	    }
 	}
@@ -1124,6 +1260,8 @@ export namespace models {
 	    maxPlayers: number;
 	    tps?: number;
 	    mspt?: number;
+	    pingLatencyMs?: number;
+	    tickMeasured?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerMetrics(source);
@@ -1141,6 +1279,8 @@ export namespace models {
 	        this.maxPlayers = source["maxPlayers"];
 	        this.tps = source["tps"];
 	        this.mspt = source["mspt"];
+	        this.pingLatencyMs = source["pingLatencyMs"];
+	        this.tickMeasured = source["tickMeasured"];
 	    }
 	}
 	
@@ -1252,6 +1392,7 @@ export namespace models {
 	    loaderVersion: ComponentUpdate;
 	    lipVersion: ComponentUpdate;
 	    modUpdates: ComponentUpdate[];
+	    appUpdate?: AppUpdateInfo;
 	    totalUpdatesCount: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1268,6 +1409,7 @@ export namespace models {
 	        this.loaderVersion = this.convertValues(source["loaderVersion"], ComponentUpdate);
 	        this.lipVersion = this.convertValues(source["lipVersion"], ComponentUpdate);
 	        this.modUpdates = this.convertValues(source["modUpdates"], ComponentUpdate);
+	        this.appUpdate = this.convertValues(source["appUpdate"], AppUpdateInfo);
 	        this.totalUpdatesCount = source["totalUpdatesCount"];
 	    }
 	

@@ -11,18 +11,23 @@ import {
   ChevronDown,
   ChevronUp,
   Lightbulb,
-  Trash2
+  Trash2,
+  Wrench
 } from 'lucide-react';
 import { parseFriendlyError } from '../utils/friendlyError';
+import { Api } from '../services/api';
 import { useI18n } from '../i18n/translations';
 
 export interface DialogOptions {
   id?: string;
+  code?: string;
   title?: string;
   message: string;
   suggestion?: string;
   detailedOutput?: string;
   type?: 'info' | 'success' | 'warning' | 'error';
+  autoFixCode?: string;
+  autoFixLabel?: string;
   isConfirm?: boolean;
   onConfirm?: () => void;
   onCancel?: () => void;
@@ -43,10 +48,13 @@ interface InternalConfirmState extends ConfirmOptions {
 
 interface ToastItem {
   id: string;
+  code?: string;
   title: string;
   message: string;
   suggestion?: string;
   detailedOutput?: string;
+  autoFixCode?: string;
+  autoFixLabel?: string;
   type: 'info' | 'success' | 'warning' | 'error';
   duration: number;
 }
@@ -113,21 +121,27 @@ export const ModalAlert: React.FC = () => {
       }
 
       // Automatically parse message into friendly output if raw
-      const parsed = parseFriendlyError(opts.message);
+      const parsed = parseFriendlyError(opts.detailedOutput || opts.message);
+      const code = opts.code || parsed.code;
       const title = opts.title || parsed.title;
       const message = opts.title ? opts.message : parsed.message;
       const suggestion = opts.suggestion || parsed.suggestion;
       const detailedOutput = opts.detailedOutput || parsed.rawDetails;
+      const autoFixCode = opts.autoFixCode || parsed.autoFixCode;
+      const autoFixLabel = opts.autoFixLabel || parsed.autoFixLabel;
       const type = opts.type || parsed.type;
 
       const newToast: ToastItem = {
         id: opts.id || Math.random().toString(36).substring(2, 9),
+        code,
         title,
         message,
         suggestion,
         detailedOutput,
+        autoFixCode,
+        autoFixLabel,
         type,
-        duration: opts.duration || (detailedOutput || suggestion ? 8500 : 4500),
+        duration: opts.duration || (autoFixCode || detailedOutput || suggestion ? 9500 : 4500),
       };
 
       setToasts((prev) => [...prev.slice(-4), newToast]);
@@ -140,10 +154,13 @@ export const ModalAlert: React.FC = () => {
       const parsed = parseFriendlyError(messageStr);
 
       showDialog({
+        code: parsed.code,
         title: parsed.title,
         message: parsed.message,
         suggestion: parsed.suggestion,
         detailedOutput: parsed.rawDetails,
+        autoFixCode: parsed.autoFixCode,
+        autoFixLabel: parsed.autoFixLabel,
         type: parsed.type,
       });
     };
@@ -266,7 +283,33 @@ const ToastCard: React.FC<ToastCardProps> = ({ toast, onClose }) => {
   const [expanded, setExpanded] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
+  const [fixing, setFixing] = useState(false);
+  const [fixResult, setFixResult] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
+
+  const handleAutoFix = async () => {
+    if (!toast.autoFixCode || fixing) return;
+    setFixing(true);
+    setIsPaused(true);
+    try {
+      const serverId = localStorage.getItem('llsm_active_server_id') || '';
+      const msg = await Api.autoFixDiagnosticIssue(serverId, toast.autoFixCode);
+      setFixResult(msg || 'Fixed successfully!');
+      showDialog({
+        title: 'Auto-Fix Applied',
+        message: msg || `${toast.autoFixCode} resolved successfully.`,
+        type: 'success',
+      });
+    } catch (err: any) {
+      showDialog({
+        title: 'Auto-Fix Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setFixing(false);
+    }
+  };
 
   const triggerClose = () => {
     if (isExiting) return;
@@ -352,9 +395,16 @@ const ToastCard: React.FC<ToastCardProps> = ({ toast, onClose }) => {
           <div className="w-6 h-6 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0">
             {getIcon()}
           </div>
-          <span className="toast-title font-bold text-xs text-white truncate font-sans">
-            {toast.title}
-          </span>
+          <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+            <span className="toast-title font-bold text-xs text-white truncate font-sans">
+              {toast.title}
+            </span>
+            {toast.code && (
+              <span className="px-1.5 py-0.5 rounded bg-white/[0.08] border border-white/[0.12] text-[9px] font-mono font-bold text-slate-300 shrink-0">
+                {toast.code}
+              </span>
+            )}
+          </div>
         </div>
 
         <button
@@ -376,6 +426,22 @@ const ToastCard: React.FC<ToastCardProps> = ({ toast, onClose }) => {
         <div className="ltr:ml-8 ltr:mr-1 rtl:mr-8 rtl:ml-1 p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-2 text-[11px] text-amber-200/90 leading-snug">
           <Lightbulb size={13} className="text-amber-400 shrink-0 mt-0.5" />
           <span>{toast.suggestion}</span>
+        </div>
+      )}
+
+      {/* One-Click Auto-Fix Button */}
+      {toast.autoFixCode && (
+        <div className="ltr:ml-8 ltr:mr-1 rtl:mr-8 rtl:ml-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAutoFix}
+            disabled={fixing || !!fixResult}
+            className="px-2.5 py-1 rounded-lg bg-brand-500 hover:bg-brand-400 disabled:opacity-60 text-slate-950 font-bold text-[11px] flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+          >
+            <Wrench size={11} className={fixing ? 'animate-spin' : ''} />
+            <span>{fixResult ? 'Fixed' : fixing ? 'Fixing...' : (toast.autoFixLabel || 'Auto-Fix')}</span>
+          </button>
+          {fixResult && <span className="text-[10px] text-emerald-400 truncate">{fixResult}</span>}
         </div>
       )}
 

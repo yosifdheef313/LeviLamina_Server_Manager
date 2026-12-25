@@ -15,6 +15,7 @@ import (
 	"levilamina-server-manager/backend/lip"
 	"levilamina-server-manager/backend/models"
 	"levilamina-server-manager/backend/mods"
+	"levilamina-server-manager/backend/selfupdate"
 )
 
 type gitHubRelease struct {
@@ -398,8 +399,15 @@ func (e *UpdateCheckerEngine) CheckAllUpdates(ctx context.Context, serverID stri
 		}
 	}
 
+	// 7. Check for application self-update dynamically from GitHub Releases
+	appUpd := selfupdate.CheckForAppUpdate(ctx)
+	report.AppUpdate = appUpd
+
 	// Calculate total updates count strictly based on actionable updates
 	totalCount := 0
+	if appUpd != nil && appUpd.HasUpdate {
+		totalCount++
+	}
 	if report.LoaderVersion.HasUpdate {
 		totalCount++
 	}
@@ -442,7 +450,7 @@ func (e *UpdateCheckerEngine) ApplyUpdate(ctx context.Context, serverPath string
 		return res, err
 
 	case "TOOL":
-		out, err := e.lipClient.InstallLipBinary()
+		out, err := e.lipClient.EnsureLatestLip(ctx, serverPath, nil)
 		if err != nil {
 			return &lip.CommandResult{Success: false, Error: err.Error()}, err
 		}

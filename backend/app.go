@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"levilamina-server-manager/backend/bedrinth"
 	"levilamina-server-manager/backend/compatibility"
 	"levilamina-server-manager/backend/database"
+	"levilamina-server-manager/backend/diagnostics"
 	"levilamina-server-manager/backend/extensions"
 	"levilamina-server-manager/backend/levilamina"
 	"levilamina-server-manager/backend/lip"
@@ -33,6 +35,7 @@ import (
 	"levilamina-server-manager/backend/mods"
 	"levilamina-server-manager/backend/players"
 	"levilamina-server-manager/backend/process"
+	"levilamina-server-manager/backend/selfupdate"
 	"levilamina-server-manager/backend/server"
 	"levilamina-server-manager/backend/updates"
 	"levilamina-server-manager/backend/worlds"
@@ -63,7 +66,10 @@ type App struct {
 	xboxMgr         *xbox.XboxManager
 	extMgr          *extensions.ExtensionManager
 	preflightEngine *server.PreflightEngine
+	diagEngine      *diagnostics.Engine
 	activityLogger  *activity.ActivityLogger
+	llsmDir         string
+	shutdownOnce    sync.Once
 }
 
 func NewApp() (*App, error) {
@@ -87,6 +93,7 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 	extMgr := extensions.NewExtensionManager(llsmDir)
 	updateEngine := updates.NewUpdateCheckerEngine(db, bedrinthClient, lipClient, llMgr, modMgr)
 	preflightEngine := server.NewPreflightEngine()
+	diagEngine := diagnostics.NewEngine(lipClient)
 	activityLogger := activity.NewActivityLogger(llsmDir)
 
 	app := &App{
@@ -100,7 +107,7 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 		addonAnalyzer:   addons.NewAddonAnalyzer(),
 		addonInstall:    addons.NewAddonInstaller(),
 		worldMgr:        worlds.NewWorldManager(),
-		backupMgr:       backups.NewBackupManager(),
+		backupMgr:       backups.NewBackupManagerWithDir(llsmDir),
 		compatEngine:    compatibility.NewCompatibilityEngine(),
 		lipClient:       lipClient,
 		llMgr:           llMgr,
@@ -110,7 +117,9 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 		xboxMgr:         xboxMgr,
 		extMgr:          extMgr,
 		preflightEngine: preflightEngine,
+		diagEngine:      diagEngine,
 		activityLogger:  activityLogger,
+		llsmDir:         llsmDir,
 	}
 
 	// Forward activity log events to frontend
@@ -149,33 +158,84 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 
 func (a *App) Startup(ctx context.Context) {
 	a.ctx = ctx
+	selfupdate.CleanupLeftovers(a.llsmDir)
+
+	// Notify UI if we just restarted automatically after an in-app update
+	for _, arg := range os.Args[1:] {
+		if arg == selfupdate.FlagPostUpdateRestart {
+			if a.activityLogger != nil {
+				a.activityLogger.Log("APP", "Updated to LeviLamina Server Manager v%s.", selfupdate.CurrentVersion)
+			}
+			go func() {
+				time.Sleep(800 * time.Millisecond)
+				if a.ctx != nil {
+					wailsruntime.EventsEmit(a.ctx, "app:updated", map[string]any{
+						"version": selfupdate.CurrentVersion,
+					})
+				}
+			}()
+			break
+		}
+	}
+
+	// Mandatory dynamic LIP install & auto-update in background on startup
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		serverPath := ""
+		if act := a.GetActiveServer(); act != nil {
+			serverPath = act.Path
+		}
+		_, err := a.lipClient.EnsureLatestLip(bgCtx, serverPath, func(msg string) {
+			if a.activityLogger != nil {
+				a.activityLogger.Log("LIP", "%s", msg)
+			}
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "lip:status", map[string]any{
+					"message": msg,
+					"ready":   false,
+				})
+			}
+		})
+		if a.ctx != nil {
+			status := a.CheckLipStatus("")
+			if act := a.GetActiveServer(); act != nil {
+				status = a.CheckLipStatus(act.ID)
+			}
+			errStr := ""
+			if err != nil {
+				errStr = err.Error()
+			}
+			wailsruntime.EventsEmit(a.ctx, "lip:status", map[string]any{
+				"message": status.Version,
+				"ready":   err == nil && status.Installed,
+				"error":   errStr,
+				"status":  status,
+			})
+		}
+	}()
 }
 
 // Shutdown is invoked by Wails when the application is closing or window is closed.
-// It ensures that any running Minecraft Bedrock server is stopped cleanly.
+// It stops only the child server process tree owned by this manager (via Windows Job Object).
 func (a *App) Shutdown(ctx context.Context) {
-	if a.supervisor != nil {
-		_ = a.supervisor.Stop(ctx)
-	}
-	killMod := exec.Command("taskkill", "/F", "/IM", "bedrock_server_mod.exe", "/T")
-	killMod.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	_ = killMod.Run()
-
-	killBds := exec.Command("taskkill", "/F", "/IM", "bedrock_server.exe", "/T")
-	killBds.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	_ = killBds.Run()
-
+	a.shutdownOnce.Do(func() {
+		if a.supervisor != nil {
+			stopCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			_ = a.supervisor.Stop(stopCtx)
+			cancel()
+		}
+	})
 }
 
-// ExitApp completely terminates the application and all child processes.
+// ExitApp completely terminates the application after shutting down owned child processes.
 func (a *App) ExitApp() {
 	if a.ctx != nil {
 		a.Shutdown(a.ctx)
+		wailsruntime.Quit(a.ctx)
+		return
 	}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		os.Exit(0)
-	}()
+	os.Exit(0)
 }
 
 // BringToFront restores and focuses the window. Called when a second instance is launched.
@@ -208,15 +268,16 @@ func (a *App) syncServerProperties(s *models.Server) {
 	if props, err := server.LoadProperties(s.Path); err == nil {
 		modified := false
 
-		// 1. Check and sanitize level-name
+		// 1. Synchronize level-name without ever deleting existing worlds (including "Bedrock level")
 		lvl := strings.TrimSpace(props.Get("level-name", ""))
-		if strings.EqualFold(lvl, "Bedrock level") || strings.EqualFold(s.ActiveWorld, "Bedrock level") || s.ActiveWorld == "" {
-			// Find actual world folder from worlds/ directory
+		if lvl != "" && lvl != s.ActiveWorld {
+			s.ActiveWorld = lvl
+			modified = true
+		} else if lvl == "" && s.ActiveWorld == "" {
 			realWorld := "World"
-			entries, rErr := os.ReadDir(filepath.Join(s.Path, "worlds"))
-			if rErr == nil {
+			if entries, rErr := os.ReadDir(filepath.Join(s.Path, "worlds")); rErr == nil {
 				for _, e := range entries {
-					if e.IsDir() && !strings.EqualFold(e.Name(), "Bedrock level") {
+					if e.IsDir() {
 						realWorld = e.Name()
 						break
 					}
@@ -224,10 +285,6 @@ func (a *App) syncServerProperties(s *models.Server) {
 			}
 			s.ActiveWorld = realWorld
 			props.Set("level-name", realWorld)
-			_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
-			modified = true
-		} else if lvl != "" && lvl != s.ActiveWorld {
-			s.ActiveWorld = lvl
 			modified = true
 		}
 
@@ -442,10 +499,9 @@ func (a *App) AutomateServerSetup(serverID string) error {
 
 	err := a.setupEngine.AutomateServerSetup(ctx, s.Path, progress)
 	if err == nil {
-		// Ensure active world is preserved in server.properties and purge "Bedrock level"
-		if s.ActiveWorld != "" && !strings.EqualFold(s.ActiveWorld, "Bedrock level") {
+		// Preserve user's active world in server.properties without deleting any existing worlds
+		if s.ActiveWorld != "" {
 			_ = a.serverMgr.SetActiveWorld(serverID, s.ActiveWorld)
-			_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
 		}
 		// Rescan server to update metadata
 		_, _ = a.serverMgr.RescanServer(serverID)
@@ -533,29 +589,9 @@ func (a *App) StartServer(id string) error {
 		return fmt.Errorf("server not found: %s", id)
 	}
 
-	// Guard against "Bedrock level"
-	if s.ActiveWorld == "" || strings.EqualFold(s.ActiveWorld, "Bedrock level") {
-		// Inspect worlds folder to find real world
-		targetWorld := "World"
-		entries, err := os.ReadDir(filepath.Join(s.Path, "worlds"))
-		if err == nil {
-			for _, e := range entries {
-				if e.IsDir() && !strings.EqualFold(e.Name(), "Bedrock level") {
-					targetWorld = e.Name()
-					break
-				}
-			}
-		}
-		s.ActiveWorld = targetWorld
-		_ = a.db.SaveServer(*s)
-	}
-
 	// Always synchronize active world into server.properties before starting process
 	if s.ActiveWorld != "" {
 		_ = a.serverMgr.SetActiveWorld(id, s.ActiveWorld)
-		if !strings.EqualFold(s.ActiveWorld, "Bedrock level") {
-			_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
-		}
 	}
 
 	// Automated Pre-flight Health Check & Auto-Repair before starting process
@@ -737,34 +773,66 @@ func (a *App) SaveModConfig(configPath string, cfg map[string]any) error {
 // ----------------- LIP Integration -----------------
 
 func (a *App) CheckLipStatus(serverID string) models.LipStatus {
-	s, ok := a.db.GetServer(serverID)
-	if !ok {
-		return models.LipStatus{Installed: false, Version: "Server not found"}
+	serverPath := ""
+	if s, ok := a.db.GetServer(serverID); ok {
+		serverPath = s.Path
 	}
-	lipPath, found := a.lipClient.FindLipPath(s.Path)
+	lipPath, found := a.lipClient.FindLipPath(serverPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	latestVer, _ := a.lipClient.GetLatestVersion(ctx)
+	cancel()
 	if !found {
-		return models.LipStatus{Installed: false, Version: "Not Installed"}
+		return models.LipStatus{Installed: false, Version: "Not Installed", LatestVersion: latestVer, NeedsUpdate: true}
 	}
-	ver, err := a.lipClient.GetVersion(s.Path)
+	ver, err := a.lipClient.GetVersion(serverPath)
 	if err != nil {
-		return models.LipStatus{Installed: true, Version: "v0.34.8", BinaryPath: lipPath}
+		return models.LipStatus{Installed: true, Version: "Installed", LatestVersion: latestVer, BinaryPath: lipPath}
 	}
-	return models.LipStatus{Installed: true, Version: ver, BinaryPath: lipPath}
+	needsUpdate := latestVer != "" && lip.CompareVersions(ver, latestVer) < 0
+	return models.LipStatus{
+		Installed:     true,
+		Version:       ver,
+		LatestVersion: latestVer,
+		NeedsUpdate:   needsUpdate,
+		BinaryPath:    lipPath,
+	}
+}
+
+// EnsureLipReady automatically installs or updates LIP to the latest upstream release.
+func (a *App) EnsureLipReady(serverID string) models.LipStatus {
+	serverPath := ""
+	if s, ok := a.db.GetServer(serverID); ok {
+		serverPath = s.Path
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _ = a.lipClient.EnsureLatestLip(ctx, serverPath, func(msg string) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "lip:status", map[string]any{
+				"message": msg,
+				"ready":   false,
+			})
+		}
+	})
+	st := a.CheckLipStatus(serverID)
+	if a.ctx != nil {
+		wailsruntime.EventsEmit(a.ctx, "lip:status", map[string]any{
+			"message": st.Version,
+			"ready":   st.Installed,
+			"status":  st,
+		})
+	}
+	return st
 }
 
 func (a *App) InstallLip() (string, error) {
-	p, err := a.lipClient.InstallLipBinary()
-	if err != nil {
-		return "", err
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	serverPath := ""
+	if act := a.GetActiveServer(); act != nil {
+		serverPath = act.Path
 	}
-	// Copy to active server folder so both tools and server root have lip.exe
-	if act := a.GetActiveServer(); act != nil && act.Path != "" {
-		dest := filepath.Join(act.Path, "lip.exe")
-		if data, readErr := os.ReadFile(p); readErr == nil {
-			_ = os.WriteFile(dest, data, 0755)
-		}
-	}
-	return p, nil
+	return a.lipClient.EnsureLatestLip(ctx, serverPath, nil)
 }
 
 func (a *App) InstallLipPackage(serverID, pkgIdentifier string) (*lip.CommandResult, error) {
@@ -793,6 +861,10 @@ func (a *App) UpdateLipPackage(serverID, pkgIdentifier string) (*lip.CommandResu
 
 func (a *App) GetBedrinthPackages() ([]models.BedrinthPackage, error) {
 	return a.bedrinthClient.GetPackages()
+}
+
+func (a *App) GetBedrinthPackageVersions(tooth string) ([]string, error) {
+	return a.bedrinthClient.GetPackageVersions(tooth)
 }
 
 func (a *App) InstallBedrinthPackage(serverID, tooth, version string) (*lip.CommandResult, error) {
@@ -967,24 +1039,61 @@ func (a *App) ListBackups(serverID string) ([]models.Backup, error) {
 	return a.backupMgr.ListBackups(s.ID, s.Name, s.Path)
 }
 
-// CreateBackup generates an instant or scheduled ZIP backup archive of worlds or entire server.
+// CreateBackup generates a deduplicated, chunk-compressed EMB1 backup snapshot.
 func (a *App) CreateBackup(serverID, backupType, worldName, description string) (*models.Backup, error) {
+	return a.CreateBackupWithOptions(serverID, backupType, worldName, description, 3)
+}
+
+// CreateBackupWithOptions creates a deduplicated EMB1 snapshot with configurable zlib compression (0-9).
+func (a *App) CreateBackupWithOptions(serverID, backupType, worldName, description string, compressionLevel int) (*models.Backup, error) {
 	s, ok := a.db.GetServer(serverID)
 	if !ok {
 		return nil, fmt.Errorf("server not found")
 	}
-	b, err := a.backupMgr.CreateBackup(s.ID, s.Name, s.Path, backupType, worldName, description)
+	b, err := a.backupMgr.CreateBackupWithCompression(s.ID, s.Name, s.Path, backupType, worldName, description, compressionLevel)
 	if err != nil {
 		return nil, err
 	}
 	_ = a.db.SaveBackup(*b)
 
-	retentionStr := a.db.GetPreference("backup_retention_count", "10")
+	retentionStr := a.db.GetPreference("backup_retention_"+s.ID, a.db.GetPreference("backup_retention_count", "10"))
 	if maxCount, err := strconv.Atoi(retentionStr); err == nil && maxCount > 0 {
-		_, _ = a.backupMgr.PruneOldBackups(s.Path, maxCount)
+		_, _ = a.backupMgr.PruneOldBackups(s.ID, s.Path, maxCount)
 	}
 
 	return b, nil
+}
+
+func (a *App) VerifyBackup(serverID, backupID, mode string) error {
+	if _, ok := a.db.GetServer(serverID); !ok {
+		return fmt.Errorf("server not found")
+	}
+	return a.backupMgr.VerifyBackup(serverID, backupID, mode)
+}
+
+func (a *App) ExportBackupZip(serverID, backupID, destZip string) error {
+	if _, ok := a.db.GetServer(serverID); !ok {
+		return fmt.Errorf("server not found")
+	}
+	if strings.TrimSpace(destZip) == "" {
+		return fmt.Errorf("destination zip path is required")
+	}
+	return a.backupMgr.ExportBackupZip(serverID, backupID, destZip)
+}
+
+func (a *App) DeleteBackup(serverID, backupID string) error {
+	s, ok := a.db.GetServer(serverID)
+	if !ok {
+		return fmt.Errorf("server not found")
+	}
+	return a.backupMgr.DeleteBackup(s.ID, s.Path, backupID)
+}
+
+func (a *App) SetBackupPinned(serverID, backupID string, pinned bool) error {
+	if _, ok := a.db.GetServer(serverID); !ok {
+		return fmt.Errorf("server not found")
+	}
+	return a.backupMgr.SetBackupPinned(serverID, backupID, pinned)
 }
 
 func (a *App) PruneBackups(serverID string, maxRetained int) (int, error) {
@@ -992,15 +1101,18 @@ func (a *App) PruneBackups(serverID string, maxRetained int) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("server not found")
 	}
-	return a.backupMgr.PruneOldBackups(s.Path, maxRetained)
+	return a.backupMgr.PruneOldBackups(s.ID, s.Path, maxRetained)
 }
 
 func (a *App) RestoreBackup(serverID, backupFilePath string) error {
+	if a.supervisor.GetStatus() == models.StatusOnline || a.supervisor.GetStatus() == models.StatusStarting {
+		return fmt.Errorf("ERR_SERVER_RUNNING: stop the server before restoring a backup")
+	}
 	s, ok := a.db.GetServer(serverID)
 	if !ok {
 		return fmt.Errorf("server not found")
 	}
-	return a.backupMgr.RestoreBackup(s.Path, backupFilePath)
+	return a.backupMgr.RestoreBackup(s.ID, s.Path, backupFilePath)
 }
 
 func (a *App) GetPreference(key, defaultVal string) string {
@@ -1290,15 +1402,23 @@ func (a *App) SetPlayerPermission(serverID, xuid, permission string) error {
 	return err
 }
 
+func sanitizeConsoleArg(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return strings.TrimSpace(s)
+}
+
 // AddAllowlistPlayer adds a gamertag/xuid to allowlist.json and syncs BDS runtime.
 func (a *App) AddAllowlistPlayer(serverID, name, xuid string, ignoresLimit bool) error {
 	s, ok := a.db.GetServer(serverID)
 	if !ok {
 		return fmt.Errorf("server not found")
 	}
-	err := a.playerMgr.AddAllowlistPlayer(s.Path, name, xuid, ignoresLimit)
-	if err == nil {
-		_ = a.supervisor.SendCommand(fmt.Sprintf("allowlist add %s", name))
+	cleanName := sanitizeConsoleArg(name)
+	err := a.playerMgr.AddAllowlistPlayer(s.Path, cleanName, xuid, ignoresLimit)
+	if err == nil && cleanName != "" {
+		_ = a.supervisor.SendCommand(fmt.Sprintf("allowlist add %s", cleanName))
 		_ = a.supervisor.SendCommand("allowlist reload")
 	}
 	return err
@@ -1310,9 +1430,10 @@ func (a *App) RemoveAllowlistPlayer(serverID, target string) error {
 	if !ok {
 		return fmt.Errorf("server not found")
 	}
-	err := a.playerMgr.RemoveAllowlistPlayer(s.Path, target)
-	if err == nil {
-		_ = a.supervisor.SendCommand(fmt.Sprintf("allowlist remove %s", target))
+	cleanTarget := sanitizeConsoleArg(target)
+	err := a.playerMgr.RemoveAllowlistPlayer(s.Path, cleanTarget)
+	if err == nil && cleanTarget != "" {
+		_ = a.supervisor.SendCommand(fmt.Sprintf("allowlist remove %s", cleanTarget))
 		_ = a.supervisor.SendCommand("allowlist reload")
 	}
 	return err
@@ -1340,11 +1461,15 @@ func (a *App) BanPlayer(serverID, name, xuid, reason string) error {
 	if !ok {
 		return fmt.Errorf("server not found")
 	}
-	err := a.playerMgr.BanPlayer(s.Path, name, xuid, reason, "Admin")
-	if reason == "" {
-		reason = "Banned by administrator"
+	cleanName := sanitizeConsoleArg(name)
+	cleanReason := sanitizeConsoleArg(reason)
+	err := a.playerMgr.BanPlayer(s.Path, cleanName, xuid, cleanReason, "Admin")
+	if cleanReason == "" {
+		cleanReason = "Banned by administrator"
 	}
-	_ = a.supervisor.SendCommand(fmt.Sprintf("kick %s %s", name, reason))
+	if cleanName != "" {
+		_ = a.supervisor.SendCommand(fmt.Sprintf("kick %s %s", cleanName, cleanReason))
+	}
 	return err
 }
 
@@ -1357,24 +1482,37 @@ func (a *App) UnbanPlayer(serverID, target string) error {
 }
 
 func (a *App) KickPlayer(name, reason string) error {
-	if reason == "" {
-		reason = "Kicked by administrator"
+	cleanName := sanitizeConsoleArg(name)
+	cleanReason := sanitizeConsoleArg(reason)
+	if cleanReason == "" {
+		cleanReason = "Kicked by administrator"
 	}
-	return a.supervisor.SendCommand(fmt.Sprintf("kick %s %s", name, reason))
+	if cleanName == "" {
+		return fmt.Errorf("player name is required")
+	}
+	return a.supervisor.SendCommand(fmt.Sprintf("kick %s %s", cleanName, cleanReason))
 }
 
 func (a *App) OpPlayer(name, xuid string) error {
+	cleanName := sanitizeConsoleArg(name)
 	if s := a.GetActiveServer(); s != nil {
 		_ = a.playerMgr.SetOperator(s.Path, xuid, "operator")
 	}
-	return a.supervisor.SendCommand(fmt.Sprintf("op %s", name))
+	if cleanName == "" {
+		return fmt.Errorf("player name is required")
+	}
+	return a.supervisor.SendCommand(fmt.Sprintf("op %s", cleanName))
 }
 
 func (a *App) DeopPlayer(name, xuid string) error {
+	cleanName := sanitizeConsoleArg(name)
 	if s := a.GetActiveServer(); s != nil {
 		_ = a.playerMgr.SetOperator(s.Path, xuid, "member")
 	}
-	return a.supervisor.SendCommand(fmt.Sprintf("deop %s", name))
+	if cleanName == "" {
+		return fmt.Errorf("player name is required")
+	}
+	return a.supervisor.SendCommand(fmt.Sprintf("deop %s", cleanName))
 }
 
 // ----------------- World Options -----------------
@@ -1450,58 +1588,81 @@ func (a *App) GetServerMemoryLimit(serverID string) int {
 
 // ----------------- Data Purge & Factory Reset -----------------
 
-// PurgeDownloadedCache deletes ~/.llsm cached tools, BDS files, and database
-func (a *App) PurgeDownloadedCache() error {
-	return a.WipeEverything(true)
+// ClearCacheOnly deletes downloaded temporary caches (~/.llsm/cache and ~/.llsm/updates)
+// without touching servers, worlds, backups, or settings.
+func (a *App) ClearCacheOnly() error {
+	if a.llsmDir == "" {
+		return nil
+	}
+	_ = os.RemoveAll(filepath.Join(a.llsmDir, "cache"))
+	_ = os.RemoveAll(filepath.Join(a.llsmDir, "updates"))
+	return nil
 }
 
-// WipeEverything performs a complete nuclear wipe of all worlds, server instances, cache, and app data
+// PurgeDownloadedCache now safely clears ONLY cache/update temp files (never user worlds or servers).
+func (a *App) PurgeDownloadedCache() error {
+	return a.ClearCacheOnly()
+}
+
+func isProtectedSystemPath(p string) bool {
+	clean := strings.TrimRight(strings.ToLower(filepath.Clean(p)), `\`)
+	if len(clean) <= 3 { // drive roots like "c:" or "d:"
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	blocked := []string{
+		strings.ToLower(os.Getenv("SystemRoot")),
+		strings.ToLower(os.Getenv("ProgramFiles")),
+		strings.ToLower(os.Getenv("ProgramFiles(x86)")),
+		strings.ToLower(os.Getenv("USERPROFILE")),
+		strings.ToLower(home),
+		`c:\windows`,
+		`c:\program files`,
+		`c:\program files (x86)`,
+		`c:\users`,
+	}
+	if home != "" {
+		for _, sub := range []string{"desktop", "documents", "downloads", "pictures", "music", "videos"} {
+			blocked = append(blocked, strings.ToLower(filepath.Join(home, sub)))
+		}
+	}
+	for _, b := range blocked {
+		if b != "" && clean == strings.TrimRight(filepath.Clean(b), `\`) {
+			return true
+		}
+	}
+	return false
+}
+
+// WipeEverything performs a full factory reset of manager data (and registered server folders if requested).
 func (a *App) WipeEverything(deleteServerFolders bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = a.supervisor.Stop(ctx)
 
-	// Terminate any lingering BDS or LIP processes to release Windows file locks
-	_ = exec.Command("taskkill", "/F", "/IM", "bedrock_server.exe", "/T").Run()
-	_ = exec.Command("taskkill", "/F", "/IM", "bedrock_server_mod.exe", "/T").Run()
-	_ = exec.Command("taskkill", "/F", "/IM", "lip.exe", "/T").Run()
-	time.Sleep(500 * time.Millisecond)
-
-	// 1. Delete all server directories (including all worlds, packs, logs, BDS executables)
+	// 1. Delete all registered server directories (strictly refusing protected system/user roots)
 	if deleteServerFolders {
 		servers := a.db.GetServers()
 		for _, s := range servers {
-			if s.Path != "" {
-				cleanPath := filepath.Clean(s.Path)
-				// Defensive safeguard against deleting system root
-				if len(cleanPath) > 5 && !strings.EqualFold(cleanPath, "C:\\") && !strings.EqualFold(cleanPath, "C:\\Windows") && !strings.EqualFold(cleanPath, "C:\\Program Files") {
-					_ = os.RemoveAll(cleanPath)
-				}
+			if s.Path != "" && !isProtectedSystemPath(s.Path) {
+				_ = os.RemoveAll(filepath.Clean(s.Path))
 			}
 		}
 	}
 
 	// 2. Delete .llsm directory (~/.llsm)
-	userHome, _ := os.UserHomeDir()
-	if userHome != "" {
-		_ = os.RemoveAll(filepath.Join(userHome, ".llsm"))
+	if a.llsmDir != "" {
+		_ = os.RemoveAll(a.llsmDir)
 	}
 
 	// 3. Delete AppData / LocalAppData WebView2 caches and local storage
-	appData := os.Getenv("APPDATA")
-	if appData != "" {
-		_ = os.RemoveAll(filepath.Join(appData, "LeviLaminaServerManager.exe"))
-		_ = os.RemoveAll(filepath.Join(appData, "levilamina-server-manager.exe"))
-		_ = os.RemoveAll(filepath.Join(appData, "LeviLaminaServerManager"))
-		_ = os.RemoveAll(filepath.Join(appData, "levilamina-server-manager"))
-	}
-
-	localAppData := os.Getenv("LOCALAPPDATA")
-	if localAppData != "" {
-		_ = os.RemoveAll(filepath.Join(localAppData, "LeviLaminaServerManager.exe"))
-		_ = os.RemoveAll(filepath.Join(localAppData, "levilamina-server-manager.exe"))
-		_ = os.RemoveAll(filepath.Join(localAppData, "LeviLaminaServerManager"))
-		_ = os.RemoveAll(filepath.Join(localAppData, "levilamina-server-manager"))
+	for _, base := range []string{os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA")} {
+		if base == "" {
+			continue
+		}
+		for _, name := range []string{"LeviLaminaServerManager.exe", "levilamina-server-manager.exe", "LeviLaminaServerManager", "levilamina-server-manager"} {
+			_ = os.RemoveAll(filepath.Join(base, name))
+		}
 	}
 
 	return nil
@@ -1534,24 +1695,45 @@ func (a *App) CheckVCRedist() bool {
 	return err == nil
 }
 
-// InstallVCRedist downloads and installs Microsoft Visual C++ 2015-2022 x64 Redistributable quietly
+// InstallVCRedist downloads, verifies Microsoft Authenticode signature, and quietly installs VC++ 2015-2022 x64 Redistributable.
 func (a *App) InstallVCRedist() error {
 	url := "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-	resp, err := http.Get(url)
+	client := &http.Client{Timeout: 3 * time.Minute}
+	resp, err := client.Get(url)
 	if err != nil {
-		return fmt.Errorf("failed to download VC++ redistributable: %w", err)
+		return fmt.Errorf("ERR_NETWORK_DOWNLOAD: failed to download VC++ redistributable: %w", err)
 	}
 	defer resp.Body.Close()
 
-	tempFile := filepath.Join(os.TempDir(), "vc_redist.x64.exe")
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ERR_NETWORK_HTTP: VC++ download returned HTTP %d", resp.StatusCode)
+	}
+
+	tempFile := filepath.Join(os.TempDir(), fmt.Sprintf("vc_redist_x64_%d.exe", time.Now().UnixNano()))
+	defer os.Remove(tempFile)
+
 	out, err := os.Create(tempFile)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, resp.Body); err != nil {
+	if _, err := io.Copy(out, io.LimitReader(resp.Body, 100*1024*1024)); err != nil {
+		out.Close()
 		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+
+	// Verify Authenticode signature belongs to Microsoft before executing
+	psScript := fmt.Sprintf(`$s = Get-AuthenticodeSignature -LiteralPath '%s'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Microsoft') { exit 1 }`, strings.ReplaceAll(tempFile, `'`, `''`))
+	verifyCmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
+	verifyCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if err := verifyCmd.Run(); err != nil {
+		return fmt.Errorf("ERR_SIGNATURE_INVALID: downloaded VC++ installer failed Microsoft Authenticode signature check")
 	}
 
 	cmd := exec.Command(tempFile, "/install", "/quiet", "/norestart")
@@ -1591,6 +1773,105 @@ func (a *App) SaveAppSettings(settingsJson string) error {
 	}
 	settingsPath := filepath.Join(llsmDir, "app_settings.json")
 	return os.WriteFile(settingsPath, []byte(settingsJson), 0644)
+}
+
+// ----------------- App Version, Self-Update & Diagnostics -----------------
+
+// GetAppVersion returns the running version of LeviLamina Server Manager.
+func (a *App) GetAppVersion() string {
+	return selfupdate.GetCurrentVersion()
+}
+
+// CheckAppUpdate checks GitHub Releases for a newer standalone app executable.
+func (a *App) CheckAppUpdate() *models.AppUpdateInfo {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return selfupdate.CheckForAppUpdate(ctx)
+}
+
+// ApplyAppUpdate downloads the latest standalone executable, streams progress via
+// "app_update_progress", swaps the binary in-place (no setup wizard), and restarts.
+func (a *App) ApplyAppUpdate() (*models.AppUpdateInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	info, err := selfupdate.DownloadAndApply(ctx, a.llsmDir, func(ev selfupdate.ProgressEvent) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "app_update_progress", ev)
+		}
+	})
+	if err != nil {
+		return info, err
+	}
+
+	// Shut down owned child server cleanly and exit so the updater helper replaces the binary and relaunches.
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		if a.ctx != nil {
+			a.Shutdown(a.ctx)
+			wailsruntime.Quit(a.ctx)
+		} else {
+			os.Exit(0)
+		}
+	}()
+	return info, nil
+}
+
+// RunDiagnostics runs structured ERR_* environment and server checks (inspired by LeviLauncher).
+func (a *App) RunDiagnostics(serverID string) *models.DiagnosticReport {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	serverPath := ""
+	if s, ok := a.db.GetServer(serverID); ok {
+		serverPath = s.Path
+	}
+	if a.diagEngine == nil {
+		a.diagEngine = diagnostics.NewEngine(a.lipClient)
+	}
+	return a.diagEngine.Run(ctx, serverID, serverPath)
+}
+
+// AutoFixDiagnosticIssue applies a safe automated fix for a specific ERR_* diagnostic code.
+func (a *App) AutoFixDiagnosticIssue(serverID, code string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "ERR_VCRUNTIME_MISSING":
+		if err := a.InstallVCRedist(); err != nil {
+			return "", err
+		}
+		return "Visual C++ 2015-2022 Runtime installed successfully.", nil
+	case "ERR_LIP_MISSING", "ERR_LIP_OUTDATED":
+		st := a.EnsureLipReady(serverID)
+		if !st.Installed {
+			return "", fmt.Errorf("ERR_LIP_MISSING: failed to install or update LIP")
+		}
+		return fmt.Sprintf("LIP v%s is installed and ready.", st.Version), nil
+	case "ERR_LOOPBACK_MISSING":
+		return a.EnableLoopbackExemption()
+	case "ERR_FIREWALL_BLOCKED", "ERR_PROPS_INVALID":
+		rep, err := a.FixNetworkAndJoinIssues(serverID)
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(rep.FixedIssues, "; "), nil
+	case "ERR_BDS_MISSING", "ERR_LL_MISSING":
+		if err := a.AutomateServerSetup(serverID); err != nil {
+			return "", err
+		}
+		return "Server core and LeviLamina setup completed.", nil
+	case "ERR_SERVER_RUNNING":
+		if err := a.StopServer(serverID); err != nil {
+			return "", err
+		}
+		return "Server stopped cleanly.", nil
+	case "ERR_PKG_INDEX_UNAVAILABLE":
+		n, err := a.SyncBedrinthCatalog()
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Synced %d Bedrinth packages from levimc.org.", n), nil
+	default:
+		return "", fmt.Errorf("no automatic fix is available for %s", code)
+	}
 }
 
 // ----------------- Dynamic Updates Checker -----------------
@@ -1877,6 +2158,11 @@ func (a *App) InstallMCPEDLItemLive(serverID, slug, downloadURL, fileName string
 
 	_, err = a.addonInstall.InstallAddon(s.Path, tempFile, opts)
 	if err != nil {
+		// Never bypass security errors (zip slip, executable payload, decompression bomb)
+		errLower := strings.ToLower(err.Error())
+		if strings.Contains(errLower, "security error:") || strings.Contains(errLower, "err_archive_unsafe") || strings.Contains(errLower, "decompression bomb") {
+			return fmt.Errorf("ERR_ARCHIVE_UNSAFE: %w", err)
+		}
 		fallbackErr := a.extMgr.InstallToolCoinPackage(s.Path, tempFile)
 		if fallbackErr == nil {
 			if a.activityLogger != nil {

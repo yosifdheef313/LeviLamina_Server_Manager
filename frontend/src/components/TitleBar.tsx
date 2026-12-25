@@ -90,6 +90,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     try {
       if ((window as any).go?.backend?.App?.ExitApp) {
         (window as any).go.backend.App.ExitApp();
+        return;
       }
       Quit();
     } catch (e) {

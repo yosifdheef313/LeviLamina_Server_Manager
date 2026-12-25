@@ -261,21 +261,21 @@ func (pe *PreflightEngine) fixLoopbackExemption(report *models.JoinHealthReport,
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		cmd1 := exec.Command(cni, "LoopbackExemption", "-a", "-n=Microsoft.MinecraftUWP_8wekyb3d8bbwe")
+		cmd1 := exec.Command(cni, "LoopbackExempt", "-a", "-n=Microsoft.MinecraftUWP_8wekyb3d8bbwe")
 		cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		err1 = cmd1.Run()
 	}()
 
 	go func() {
 		defer wg.Done()
-		cmd2 := exec.Command(cni, "LoopbackExemption", "-a", "-p=S-1-15-2-1958404141-86561845-1752920682-3514627264-3686427144-123375016-47567913")
+		cmd2 := exec.Command(cni, "LoopbackExempt", "-a", "-p=S-1-15-2-1958404141-86561845-1752920682-3514627264-3686427144-123375016-47567913")
 		cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		err2 = cmd2.Run()
 	}()
 
 	go func() {
 		defer wg.Done()
-		cmd3 := exec.Command(cni, "LoopbackExemption", "-a", "-n=Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe")
+		cmd3 := exec.Command(cni, "LoopbackExempt", "-a", "-n=Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe")
 		cmd3.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		err3 = cmd3.Run()
 	}()
@@ -323,7 +323,7 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 	// 2. Add firewall rules concurrently
 	var addWg sync.WaitGroup
 
-	// Inbound rule for UDP ports
+	// Inbound rule for UDP ports (scoped to private & domain networks for safety)
 	portsArg := fmt.Sprintf("%d,%d", p4, p6)
 	addWg.Add(1)
 	go func() {
@@ -334,14 +334,14 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 			"action=allow",
 			"protocol=UDP",
 			fmt.Sprintf("localport=%s", portsArg),
-			"profile=any",
+			"profile=private,domain",
 		)
 		fwPorts.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		if err := fwPorts.Run(); err == nil {
 			report.FirewallRulesAdded = true
-			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Configured Windows Defender Firewall inbound rule for UDP ports %d & %d.", p4, p6))
+			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Configured Windows Defender Firewall inbound rule (Private/Domain) for UDP ports %d & %d.", p4, p6))
 		} else {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("Failed to register firewall rule for UDP ports %d & %d: %v", p4, p6, err))
+			report.Warnings = append(report.Warnings, fmt.Sprintf("ERR_FIREWALL_BLOCKED: Failed to register firewall rule for UDP ports %d & %d: %v", p4, p6, err))
 		}
 	}()
 
@@ -357,7 +357,7 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 				"action=allow",
 				fmt.Sprintf("program=%s", modExe),
 				"enable=yes",
-				"profile=any",
+				"profile=private,domain",
 			)
 			fwMod.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 			_ = fwMod.Run()
@@ -376,7 +376,7 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 				"action=allow",
 				fmt.Sprintf("program=%s", bdsExe),
 				"enable=yes",
-				"profile=any",
+				"profile=private,domain",
 			)
 			fwBds.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 			_ = fwBds.Run()
@@ -389,26 +389,9 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 func (pe *PreflightEngine) verifyPortsAndCleanZombies(targetPort int, report *models.JoinHealthReport) {
 	testConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: targetPort})
 	if err != nil {
-		// Port occupied - kill orphaned BDS instances
-		taskkill := getSystem32Exe("taskkill.exe")
-		killMod := exec.Command(taskkill, "/F", "/IM", "bedrock_server_mod.exe", "/T")
-		killMod.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		_ = killMod.Run()
-
-		killBds := exec.Command(taskkill, "/F", "/IM", "bedrock_server.exe", "/T")
-		killBds.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		_ = killBds.Run()
-
-		time.Sleep(500 * time.Millisecond)
-
-		if testConn2, err2 := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: targetPort}); err2 == nil {
-			testConn2.Close()
-			report.PortsAvailable = true
-			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Cleared orphaned server process occupying UDP port %d.", targetPort))
-		} else {
-			report.PortsAvailable = false
-			report.Warnings = append(report.Warnings, fmt.Sprintf("UDP port %d is still in use by another application on your system.", targetPort))
-		}
+		// Never kill unrelated bedrock_server.exe processes globally; report clearly instead.
+		report.PortsAvailable = false
+		report.Warnings = append(report.Warnings, fmt.Sprintf("ERR_PORT_IN_USE: UDP port %d is currently in use by another process. Stop the conflicting server or change server-port in Configuration.", targetPort))
 	} else {
 		testConn.Close()
 		report.PortsAvailable = true

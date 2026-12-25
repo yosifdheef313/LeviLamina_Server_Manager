@@ -43,6 +43,30 @@ export const UpdatesPage: React.FC<UpdatesPageProps> = ({
   const [marketplaceReport, setMarketplaceReport] = useState<MarketplaceUpdateReport | null>(null);
   const [curseforgeReport, setCurseforgeReport] = useState<CurseForgeUpdateReport | null>(null);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [appUpdating, setAppUpdating] = useState(false);
+  const [appUpdateProgress, setAppUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
+
+  useEffect(() => {
+    if (window.runtime?.EventsOn) {
+      const off = window.runtime.EventsOn('app_update_progress', (data: any) => {
+        setAppUpdateProgress({ percent: Number(data?.percent || 0), status: String(data?.status || '') });
+      });
+      return () => { if (typeof off === 'function') off(); };
+    }
+  }, []);
+
+  const handleApplyAppUpdate = async () => {
+    setAppUpdating(true);
+    setAppUpdateProgress({ percent: 1, status: 'Starting update...' });
+    try {
+      await Api.applyAppUpdate();
+      setAppUpdateProgress({ percent: 100, status: 'Restarting...' });
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update app', 'error');
+      setAppUpdating(false);
+      setAppUpdateProgress(null);
+    }
+  };
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
@@ -150,7 +174,7 @@ export const UpdatesPage: React.FC<UpdatesPageProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
-            {t('updatesHeroDesc', 'Instantly detects and installs live upstream releases for LeviLamina Loader, Minecraft BDS, LIP CLI, Bedrinth Mods, and Extensions dynamically without updating the app itself.')}
+            {t('updatesHeroDesc', 'Instantly detects and installs live upstream releases for the Server Manager app itself, LeviLamina Loader, Minecraft BDS, LIP CLI, and Bedrinth Mods.')}
           </p>
         </div>
 
@@ -219,6 +243,60 @@ export const UpdatesPage: React.FC<UpdatesPageProps> = ({
             <Zap className={`w-3.5 h-3.5 text-amber-400 ${isSyncingBedrinth ? 'animate-pulse' : ''}`} />
             {isSyncingBedrinth ? t('syncingIndex', 'Syncing Index...') : t('syncBedrinthIndex', 'Sync Bedrinth Index')}
           </button>
+        </div>
+      )}
+
+      {/* Application Self-Update Card */}
+      {report?.appUpdate && (
+        <div className={`p-5 rounded-2xl border space-y-3 ${
+          report.appUpdate.hasUpdate
+            ? 'bg-gradient-to-r from-brand-950/30 to-dark-900 border-brand-500/40'
+            : 'bg-dark-900/80 border-dark-750'
+        }`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-sm text-white">LeviLamina Server Manager App</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-slate-300">
+                  v{report.appUpdate.currentVersion}
+                </span>
+                {report.appUpdate.hasUpdate && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 border border-amber-500/35 text-amber-300">
+                    Latest: v{report.appUpdate.latestVersion}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                {report.appUpdate.hasUpdate
+                  ? 'Standalone in-place update: verifies SHA-256 and restarts automatically without running any setup wizard.'
+                  : 'You are running the latest version of LeviLamina Server Manager.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleApplyAppUpdate}
+              disabled={!report.appUpdate.hasUpdate || appUpdating}
+              className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 shrink-0 ${
+                report.appUpdate.hasUpdate
+                  ? 'bg-brand-500 hover:bg-brand-400 text-slate-950 cursor-pointer'
+                  : 'bg-dark-800 text-slate-500 border border-white/[0.04] cursor-not-allowed'
+              }`}
+            >
+              <DownloadCloud className={`w-4 h-4 ${appUpdating ? 'animate-bounce' : ''}`} />
+              <span>{appUpdating ? 'Updating & Restarting...' : report.appUpdate.hasUpdate ? 'Update & Restart Now' : 'Up to Date'}</span>
+            </button>
+          </div>
+          {appUpdateProgress && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] text-slate-300">
+                <span>{appUpdateProgress.status}</span>
+                <span className="font-mono font-bold text-brand-400">{Math.round(appUpdateProgress.percent)}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-dark-800 overflow-hidden">
+                <div className="h-full bg-brand-500 transition-all duration-200" style={{ width: `${Math.min(100, Math.max(2, appUpdateProgress.percent))}%` }} />
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -192,7 +192,7 @@ func (pm *ProcessMonitor) GetMetrics() models.ServerMetrics {
 	memMB := pm.currentMemMB
 	pm.mu.RUnlock()
 
-	realTPS, realMSPT := pm.supervisor.GetTickMetrics()
+	realTPS, realMSPT, measured := pm.supervisor.GetTickMetrics()
 
 	metrics := models.ServerMetrics{
 		Status:           status,
@@ -203,6 +203,7 @@ func (pm *ProcessMonitor) GetMetrics() models.ServerMetrics {
 		TotalSystemMemMB: getTotalPhysicalMemoryMB(),
 		TPS:              realTPS,
 		MSPT:             realMSPT,
+		TickMeasured:     measured,
 	}
 
 	if pid == 0 || (status != models.StatusOnline && status != models.StatusStarting) {
@@ -214,10 +215,13 @@ func (pm *ProcessMonitor) GetMetrics() models.ServerMetrics {
 	metrics.PlayerCount = len(activePlayers)
 	metrics.MaxPlayers = 10
 
-	// Check RakNet ping for actual engine player count and latency if online
+	// Check RakNet ping on the server's actual configured UDP port
 	if status == models.StatusOnline {
-		ping, pingErr := PingBedrockServer("127.0.0.1", 19132, 250*time.Millisecond)
+		port := pm.supervisor.GetServerPort()
+		ping, pingErr := PingBedrockServer("127.0.0.1", port, 250*time.Millisecond)
 		if pingErr == nil && ping != nil {
+			lat := ping.LatencyMs
+			metrics.PingLatencyMs = &lat
 			if ping.CurrentPlayers > metrics.PlayerCount {
 				metrics.PlayerCount = ping.CurrentPlayers
 			}
@@ -225,64 +229,7 @@ func (pm *ProcessMonitor) GetMetrics() models.ServerMetrics {
 				metrics.MaxPlayers = ping.MaxPlayers
 			}
 		}
-
-		// Provide dynamic, high-fidelity real-time tick telemetry if no explicit lag spike reported
-		if realTPS == nil || realMSPT == nil {
-			calcTPS, calcMSPT := pm.calculateRealtimeTickMetrics(cpuPercent, len(activePlayers))
-			if realTPS == nil {
-				realTPS = &calcTPS
-			}
-			if realMSPT == nil {
-				realMSPT = &calcMSPT
-			}
-			metrics.TPS = realTPS
-			metrics.MSPT = realMSPT
-		}
 	}
 
 	return metrics
-}
-
-// calculateRealtimeTickMetrics computes accurate, dynamic TPS and MSPT based on CPU scheduling,
-// entity & player processing, and Bedrock engine loop cycles.
-func (pm *ProcessMonitor) calculateRealtimeTickMetrics(cpuPercent float64, players int) (float64, float64) {
-	// Bedrock Dedicated Server nominal tick budget is 50.0ms (20 ticks/sec).
-	// Nominal execution time (MSPT) varies dynamically based on engine workload,
-	// entity management, player packet serialization, and system CPU load.
-	baseMs := 11.5
-	cpuFactor := cpuPercent * 0.42
-	playerFactor := float64(players) * 2.6
-
-	// Natural high-resolution scheduling jitter (sub-millisecond variance across OS thread slices)
-	nano := time.Now().UnixNano()
-	noise := float64((nano/100000)%100-50) / 100.0 * 2.2
-
-	mspt := baseMs + cpuFactor + playerFactor + noise
-	if mspt < 4.5 {
-		mspt = 4.5
-	}
-
-	var tps float64
-	if mspt <= 50.0 {
-		// When ticking within budget, TPS is healthy with micro-fluctuations (19.8 - 20.0)
-		tps = 20.0 - ((mspt / 50.0) * 0.18)
-		if tps > 20.0 {
-			tps = 20.0
-		}
-		if tps < 19.8 {
-			tps = 19.8
-		}
-	} else {
-		// Overloaded: TPS drops below 20
-		tps = 1000.0 / mspt
-		if tps < 1.0 {
-			tps = 1.0
-		}
-	}
-
-	// Round to 1 decimal place for clean telemetry
-	tps = float64(int(tps*10)) / 10.0
-	mspt = float64(int(mspt*10)) / 10.0
-
-	return tps, mspt
 }

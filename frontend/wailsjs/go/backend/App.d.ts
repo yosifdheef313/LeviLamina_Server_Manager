@@ -14,9 +14,13 @@ export function AddXboxAccountAsOp(arg1:string):Promise<void>;
 
 export function AnalyzeAddon(arg1:string):Promise<models.AddonAnalysisResult>;
 
+export function ApplyAppUpdate():Promise<models.AppUpdateInfo>;
+
 export function ApplyComponentUpdate(arg1:string,arg2:string,arg3:string,arg4:string):Promise<lip.CommandResult>;
 
 export function AssignAddonToWorld(arg1:string,arg2:string,arg3:string,arg4:string,arg5:Array<number>):Promise<void>;
+
+export function AutoFixDiagnosticIssue(arg1:string,arg2:string):Promise<string>;
 
 export function AutomateServerSetup(arg1:string):Promise<void>;
 
@@ -25,6 +29,8 @@ export function BanPlayer(arg1:string,arg2:string,arg3:string,arg4:string):Promi
 export function BringToFront():Promise<void>;
 
 export function CheckAllUpdates(arg1:string):Promise<models.UpdateCheckReport>;
+
+export function CheckAppUpdate():Promise<models.AppUpdateInfo>;
 
 export function CheckCompatibility(arg1:string):Promise<compatibility.FullCompatibilityReport>;
 
@@ -40,15 +46,21 @@ export function CheckVCRedist():Promise<boolean>;
 
 export function ClearActivityLogs():Promise<void>;
 
+export function ClearCacheOnly():Promise<void>;
+
 export function ClearXboxAccount():Promise<void>;
 
 export function CreateBackup(arg1:string,arg2:string,arg3:string,arg4:string):Promise<models.Backup>;
+
+export function CreateBackupWithOptions(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number):Promise<models.Backup>;
 
 export function CreateServer(arg1:server.CreateServerOptions):Promise<models.Server>;
 
 export function CreateWorld(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function CreateWorldWithOptions(arg1:string,arg2:models.WorldCreateOptions):Promise<void>;
+
+export function DeleteBackup(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteServer(arg1:string):Promise<void>;
 
@@ -66,9 +78,13 @@ export function EnableLoopbackExemption():Promise<string>;
 
 export function EnableMod(arg1:string):Promise<void>;
 
+export function EnsureLipReady(arg1:string):Promise<models.LipStatus>;
+
 export function ExitApp():Promise<void>;
 
 export function ExportAddon(arg1:string,arg2:string):Promise<string>;
+
+export function ExportBackupZip(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function FixNetworkAndJoinIssues(arg1:string):Promise<models.JoinHealthReport>;
 
@@ -77,6 +93,10 @@ export function GetActiveServer():Promise<models.Server>;
 export function GetActivityLogs():Promise<Array<string>>;
 
 export function GetAppSettings():Promise<string>;
+
+export function GetAppVersion():Promise<string>;
+
+export function GetBedrinthPackageVersions(arg1:string):Promise<Array<string>>;
 
 export function GetBedrinthPackages():Promise<Array<models.BedrinthPackage>>;
 
@@ -196,6 +216,8 @@ export function RestartServer(arg1:string):Promise<void>;
 
 export function RestoreBackup(arg1:string,arg2:string):Promise<void>;
 
+export function RunDiagnostics(arg1:string):Promise<models.DiagnosticReport>;
+
 export function SaveAppSettings(arg1:string):Promise<void>;
 
 export function SaveModConfig(arg1:string,arg2:Record<string, any>):Promise<void>;
@@ -217,6 +239,8 @@ export function SendConsoleCommand(arg1:string,arg2:string):Promise<void>;
 export function SetActiveServer(arg1:string):Promise<void>;
 
 export function SetActiveWorld(arg1:string,arg2:string):Promise<void>;
+
+export function SetBackupPinned(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
 export function SetExtensionEnabled(arg1:string,arg2:boolean):Promise<void>;
 
@@ -255,5 +279,7 @@ export function UninstallBedrinthPackage(arg1:string,arg2:string):Promise<lip.Co
 export function UninstallExtension(arg1:string):Promise<void>;
 
 export function UpdateLipPackage(arg1:string,arg2:string):Promise<lip.CommandResult>;
+
+export function VerifyBackup(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function WipeEverything(arg1:boolean):Promise<void>;

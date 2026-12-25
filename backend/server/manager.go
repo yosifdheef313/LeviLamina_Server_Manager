@@ -165,35 +165,7 @@ func (sm *ServerManager) RescanServer(id string) (*models.Server, error) {
 		}
 		world := strings.TrimSpace(props.Get("level-name", ""))
 		if world != "" {
-			if strings.EqualFold(world, "Bedrock level") && s.ActiveWorld != "" && !strings.EqualFold(s.ActiveWorld, "Bedrock level") {
-				// Prevent server.properties from reverting to "Bedrock level"
-				props.Set("level-name", s.ActiveWorld)
-				_ = props.Save()
-				_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
-			} else if strings.EqualFold(world, "Bedrock level") {
-				// Search for existing real world folder
-				entries, _ := os.ReadDir(filepath.Join(s.Path, "worlds"))
-				foundWorld := ""
-				for _, e := range entries {
-					if e.IsDir() && !strings.EqualFold(e.Name(), "Bedrock level") {
-						foundWorld = e.Name()
-						break
-					}
-				}
-				if foundWorld != "" {
-					s.ActiveWorld = foundWorld
-					props.Set("level-name", foundWorld)
-					_ = props.Save()
-					_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
-				} else {
-					s.ActiveWorld = "World"
-					props.Set("level-name", "World")
-					_ = props.Save()
-					_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
-				}
-			} else {
-				s.ActiveWorld = world
-			}
+			s.ActiveWorld = world
 		}
 	}
 
@@ -233,21 +205,7 @@ func (sm *ServerManager) ImportExistingServer(serverPath string) (*models.Server
 		}
 	}
 
-	// If activeWorld is "Bedrock level", search for actual custom world folder
-	if strings.EqualFold(activeWorld, "Bedrock level") {
-		entries, _ := os.ReadDir(filepath.Join(serverPath, "worlds"))
-		for _, e := range entries {
-			if e.IsDir() && !strings.EqualFold(e.Name(), "Bedrock level") {
-				activeWorld = e.Name()
-				if props != nil {
-					props.Set("level-name", activeWorld)
-					_ = props.Save()
-				}
-				_ = os.RemoveAll(filepath.Join(serverPath, "worlds", "Bedrock level"))
-				break
-			}
-		}
-	}
+	// Preserve existing world directory (including default "Bedrock level") without deleting it.
 
 	// Detect versions
 	llVer := sm.llManager.DetectVersion(serverPath)
@@ -347,11 +305,6 @@ func (sm *ServerManager) SetActiveWorld(serverID, worldFolder string) error {
 	}
 	if err := props.Save(); err != nil {
 		return fmt.Errorf("failed to save server.properties: %w", err)
-	}
-
-	// Single world policy: Clean up any unused/unwanted 'Bedrock level' placeholder unconditionally
-	if !strings.EqualFold(actualFolder, "Bedrock level") {
-		_ = os.RemoveAll(filepath.Join(s.Path, "worlds", "Bedrock level"))
 	}
 
 	s.ActiveWorld = actualFolder

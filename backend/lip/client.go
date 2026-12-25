@@ -1,11 +1,14 @@
 // Package lip provides a programmatic interface to LeviMC's official 'lip'
-// package manager for LeviLamina mod and plugin distribution.
+// package manager for LeviLamina mod and plugin distribution. It dynamically
+// installs and updates 'lip' so users never have to manage it manually.
 package lip
 
 import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,14 +16,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-// LipClient encapsulates discovery, installation, and command dispatch for the 'lip' CLI.
+var semverExtractRe = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+
+// LipClient encapsulates discovery, mandatory auto-installation, auto-updating,
+// and command dispatch for the 'lip' CLI.
 type LipClient struct {
 	customLipPath string
+	mu            sync.Mutex
+	lastChecked   time.Time
+	cachedRelease *lipReleaseInfo
+	preferMirror  bool
+}
+
+type lipReleaseInfo struct {
+	TagName   string
+	Version   string
+	AssetURL  string
+	AssetSHA  string
+	AssetName string
 }
 
 // NewLipClient creates an unconfigured LipClient instance.
@@ -37,44 +58,54 @@ type CommandResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// SetPreferMirror controls whether optional proxy mirrors are tried before official GitHub.
+func (c *LipClient) SetPreferMirror(prefer bool) {
+	c.mu.Lock()
+	c.preferMirror = prefer
+	c.mu.Unlock()
+}
+
 // FindLipPath locates the lip binary via multi-tier discovery:
 // 1. Explicitly configured path override
-// 2. Active server instance directory (serverPath/lip.exe)
-// 3. User toolchain directory (~/.llsm/tools/lip.exe)
+// 2. Managed toolchain directory (~/.llsm/tools/lip.exe)
+// 3. Active server instance directory (serverPath/lip.exe)
 // 4. System %PATH% environment variable
+// 5. Standard Windows installation paths
 func (c *LipClient) FindLipPath(serverPath string) (string, bool) {
-	if c.customLipPath != "" {
-		if _, err := os.Stat(c.customLipPath); err == nil {
-			return c.customLipPath, true
+	c.mu.Lock()
+	custom := c.customLipPath
+	c.mu.Unlock()
+
+	if custom != "" {
+		if fi, err := os.Stat(custom); err == nil && !fi.IsDir() && fi.Size() > 1000 {
+			return custom, true
 		}
 	}
 
-	// 1. Check in server root
-	localServerLip := filepath.Join(serverPath, "lip.exe")
-	if _, err := os.Stat(localServerLip); err == nil {
-		return localServerLip, true
-	}
-
-	// 2. Check in app data / tools dir
 	userHome, _ := os.UserHomeDir()
 	appToolLip := filepath.Join(userHome, ".llsm", "tools", "lip.exe")
-	if _, err := os.Stat(appToolLip); err == nil {
+	if fi, err := os.Stat(appToolLip); err == nil && !fi.IsDir() && fi.Size() > 1000 {
 		return appToolLip, true
 	}
 
-	// 3. Check system PATH
+	if serverPath != "" {
+		localServerLip := filepath.Join(serverPath, "lip.exe")
+		if fi, err := os.Stat(localServerLip); err == nil && !fi.IsDir() && fi.Size() > 1000 {
+			return localServerLip, true
+		}
+	}
+
 	if p, err := exec.LookPath("lip.exe"); err == nil {
-		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 1000 {
 			return p, true
 		}
 	}
 	if p, err := exec.LookPath("lip"); err == nil {
-		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 1000 {
 			return p, true
 		}
 	}
 
-	// 4. Common standard Windows installation paths
 	standardPaths := []string{
 		`C:\Program Files\lip\lip.exe`,
 		`C:\Program Files (x86)\lip\lip.exe`,
@@ -83,7 +114,7 @@ func (c *LipClient) FindLipPath(serverPath string) (string, bool) {
 		standardPaths = append(standardPaths, filepath.Join(localAppData, "Programs", "lip", "lip.exe"))
 	}
 	for _, sp := range standardPaths {
-		if fi, err := os.Stat(sp); err == nil && fi.Size() > 0 {
+		if fi, err := os.Stat(sp); err == nil && !fi.IsDir() && fi.Size() > 1000 {
 			return sp, true
 		}
 	}
@@ -91,17 +122,20 @@ func (c *LipClient) FindLipPath(serverPath string) (string, bool) {
 	return "", false
 }
 
-// GetVersion returns LIP version string if available
+// GetVersion returns normalized LIP version string from the discovered binary.
 func (c *LipClient) GetVersion(serverPath string) (string, error) {
 	lipPath, found := c.FindLipPath(serverPath)
 	if !found {
-		return "", fmt.Errorf("lip binary not found")
+		return "", fmt.Errorf("ERR_LIP_MISSING: lip binary not found")
 	}
+	return queryBinaryVersion(lipPath)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func queryBinaryVersion(exePath string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, lipPath, "--version")
+	cmd := exec.CommandContext(ctx, exePath, "--version")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: 0x08000000,
@@ -110,19 +144,346 @@ func (c *LipClient) GetVersion(serverPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to query lip version: %w", err)
 	}
-
-	return strings.TrimSpace(string(out)), nil
+	raw := strings.TrimSpace(string(out))
+	if m := semverExtractRe.FindStringSubmatch(raw); len(m) == 2 {
+		return m[1], nil
+	}
+	return raw, nil
 }
 
-// RunLipCommand runs a lip command inside server directory
+// CompareVersions returns >0 if a>b, <0 if a<b, 0 if equal.
+func CompareVersions(a, b string) int {
+	clean := func(v string) []int {
+		v = strings.TrimLeft(strings.TrimSpace(v), "vV")
+		if m := semverExtractRe.FindStringSubmatch(v); len(m) == 2 {
+			v = m[1]
+		}
+		parts := strings.Split(v, ".")
+		nums := make([]int, 0, len(parts))
+		for _, p := range parts {
+			n, _ := strconv.Atoi(p)
+			nums = append(nums, n)
+		}
+		return nums
+	}
+	pa, pb := clean(a), clean(b)
+	maxLen := len(pa)
+	if len(pb) > maxLen {
+		maxLen = len(pb)
+	}
+	for i := 0; i < maxLen; i++ {
+		var x, y int
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			return x - y
+		}
+	}
+	return 0
+}
+
+// GetLatestVersion fetches (and caches for 6h) the latest upstream lip version from GitHub.
+func (c *LipClient) GetLatestVersion(ctx context.Context) (string, error) {
+	rel, err := c.fetchLatestRelease(ctx, false)
+	if err != nil {
+		return "", err
+	}
+	return rel.Version, nil
+}
+
+func (c *LipClient) fetchLatestRelease(ctx context.Context, force bool) (*lipReleaseInfo, error) {
+	c.mu.Lock()
+	if !force && c.cachedRelease != nil && time.Since(c.lastChecked) < 6*time.Hour {
+		rel := *c.cachedRelease
+		c.mu.Unlock()
+		return &rel, nil
+	}
+	c.mu.Unlock()
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, "GET", "https://api.github.com/repos/LiteLDev/lip/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.2.0")
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ERR_NETWORK_HTTP: GitHub API returned HTTP %d for lip release", resp.StatusCode)
+	}
+
+	var release struct {
+		TagName string `json:"tag_name"`
+		Assets  []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return nil, err
+	}
+
+	info := &lipReleaseInfo{
+		TagName: release.TagName,
+		Version: strings.TrimLeft(strings.TrimSpace(release.TagName), "vV"),
+	}
+	for _, a := range release.Assets {
+		name := strings.ToLower(a.Name)
+		if strings.Contains(name, "win") && strings.Contains(name, "x64") && strings.HasSuffix(name, ".zip") && !strings.Contains(name, "arm") {
+			info.AssetName = a.Name
+			info.AssetURL = a.BrowserDownloadURL
+			if strings.HasPrefix(strings.ToLower(a.Digest), "sha256:") {
+				info.AssetSHA = strings.TrimPrefix(strings.ToLower(a.Digest), "sha256:")
+			}
+			break
+		}
+	}
+	if info.AssetURL == "" {
+		return nil, fmt.Errorf("ERR_LIP_MISSING: no Windows x64 zip asset found in lip release %s", release.TagName)
+	}
+
+	c.mu.Lock()
+	c.cachedRelease = info
+	c.lastChecked = time.Now()
+	c.mu.Unlock()
+
+	cp := *info
+	return &cp, nil
+}
+
+// EnsureLatestLip guarantees lip.exe is installed AND updated to the latest upstream
+// release. If offline while a working lip.exe already exists, it keeps using the
+// existing binary rather than blocking server management.
+func (c *LipClient) EnsureLatestLip(ctx context.Context, serverPath string, onProgress func(string)) (string, error) {
+	if onProgress == nil {
+		onProgress = func(string) {}
+	}
+
+	existingPath, found := c.FindLipPath(serverPath)
+	currentVer := ""
+	if found {
+		if v, err := queryBinaryVersion(existingPath); err == nil {
+			currentVer = v
+		}
+	}
+
+	rel, relErr := c.fetchLatestRelease(ctx, false)
+	if relErr != nil {
+		if found {
+			onProgress(fmt.Sprintf("Using installed LIP v%s (offline check skipped)", currentVer))
+			return existingPath, nil
+		}
+		return "", fmt.Errorf("ERR_LIP_MISSING: lip is not installed and release check failed: %w", relErr)
+	}
+
+	if found && currentVer != "" && CompareVersions(currentVer, rel.Version) >= 0 {
+		c.mu.Lock()
+		c.customLipPath = existingPath
+		c.mu.Unlock()
+		if serverPath != "" {
+			serverLip := filepath.Join(serverPath, "lip.exe")
+			if !strings.EqualFold(filepath.Clean(existingPath), filepath.Clean(serverLip)) {
+				if _, err := os.Stat(serverLip); os.IsNotExist(err) {
+					_ = copyLipFile(existingPath, serverLip)
+				}
+			}
+		}
+		return existingPath, nil
+	}
+
+	if found {
+		onProgress(fmt.Sprintf("Updating LIP from v%s to v%s...", currentVer, rel.Version))
+	} else {
+		onProgress(fmt.Sprintf("Installing mandatory LIP v%s...", rel.Version))
+	}
+
+	installedPath, err := c.downloadAndInstallRelease(ctx, rel)
+	if err != nil {
+		if found {
+			onProgress(fmt.Sprintf("LIP update failed (%v); keeping installed v%s", err, currentVer))
+			return existingPath, nil
+		}
+		return "", err
+	}
+
+	if serverPath != "" {
+		serverLip := filepath.Join(serverPath, "lip.exe")
+		if !strings.EqualFold(filepath.Clean(installedPath), filepath.Clean(serverLip)) {
+			_ = copyLipFile(installedPath, serverLip)
+		}
+	}
+
+	onProgress(fmt.Sprintf("LIP v%s ready", rel.Version))
+	return installedPath, nil
+}
+
+// InstallLipBinary dynamically downloads and installs/updates the latest lip release.
+func (c *LipClient) InstallLipBinary() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rel, err := c.fetchLatestRelease(ctx, true)
+	if err != nil {
+		return "", err
+	}
+	return c.downloadAndInstallRelease(ctx, rel)
+}
+
+func (c *LipClient) downloadAndInstallRelease(ctx context.Context, rel *lipReleaseInfo) (string, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	toolsDir := filepath.Join(userHome, ".llsm", "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		return "", err
+	}
+	targetExe := filepath.Join(toolsDir, "lip.exe")
+
+	// Official GitHub FIRST; proxy mirror only as secondary fallback (unless user opted in).
+	candidateURLs := []string{rel.AssetURL}
+	mirrorURL := "https://ghproxy.net/" + rel.AssetURL
+	c.mu.Lock()
+	preferMirror := c.preferMirror
+	c.mu.Unlock()
+	if preferMirror {
+		candidateURLs = []string{mirrorURL, rel.AssetURL}
+	} else {
+		candidateURLs = append(candidateURLs, mirrorURL)
+	}
+
+	client := &http.Client{Timeout: 90 * time.Second}
+	var body []byte
+	var lastErr error
+
+	for _, downloadURL := range candidateURLs {
+		req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "LeviLaminaServerManager/1.2.0")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("HTTP error %d downloading %s", resp.StatusCode, downloadURL)
+			resp.Body.Close()
+			continue
+		}
+		data, rErr := io.ReadAll(io.LimitReader(resp.Body, 150*1024*1024))
+		resp.Body.Close()
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		if len(data) < 1024 {
+			lastErr = fmt.Errorf("downloaded archive too small (%d bytes)", len(data))
+			continue
+		}
+		if rel.AssetSHA != "" {
+			sum := sha256.Sum256(data)
+			got := hex.EncodeToString(sum[:])
+			if !strings.EqualFold(got, rel.AssetSHA) {
+				lastErr = fmt.Errorf("ERR_CHECKSUM_MISMATCH: lip sha256 mismatch (expected %s, got %s)", rel.AssetSHA, got)
+				continue
+			}
+		}
+		body = data
+		lastErr = nil
+		break
+	}
+
+	if lastErr != nil || len(body) == 0 {
+		return "", fmt.Errorf("ERR_NETWORK_DOWNLOAD: failed to download lip binary: %w", lastErr)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return "", fmt.Errorf("ERR_ARCHIVE_CORRUPT: invalid lip zip archive: %w", err)
+	}
+
+	tmpExe := targetExe + ".tmp"
+	foundExe := false
+	for _, f := range zr.File {
+		if strings.EqualFold(filepath.Base(f.Name), "lip.exe") {
+			rc, err := f.Open()
+			if err != nil {
+				return "", err
+			}
+			out, err := os.OpenFile(tmpExe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+			if err != nil {
+				rc.Close()
+				return "", err
+			}
+			_, copyErr := io.Copy(out, io.LimitReader(rc, 200*1024*1024))
+			rc.Close()
+			syncErr := out.Sync()
+			closeErr := out.Close()
+			if copyErr != nil || syncErr != nil || closeErr != nil {
+				_ = os.Remove(tmpExe)
+				if copyErr != nil {
+					return "", copyErr
+				}
+				if syncErr != nil {
+					return "", syncErr
+				}
+				return "", closeErr
+			}
+			foundExe = true
+			break
+		}
+	}
+	if !foundExe {
+		_ = os.Remove(tmpExe)
+		return "", fmt.Errorf("ERR_ARCHIVE_CORRUPT: lip.exe not found inside downloaded release archive")
+	}
+
+	// Verify the freshly staged binary runs cleanly before replacing the active one
+	if _, err := queryBinaryVersion(tmpExe); err != nil {
+		_ = os.Remove(tmpExe)
+		return "", fmt.Errorf("ERR_LIP_BAD_BINARY: downloaded lip.exe failed self-check: %w", err)
+	}
+
+	if err := os.Rename(tmpExe, targetExe); err != nil {
+		_ = os.Remove(tmpExe)
+		return "", err
+	}
+
+	c.mu.Lock()
+	c.customLipPath = targetExe
+	c.mu.Unlock()
+	return targetExe, nil
+}
+
+// RunLipCommand automatically ensures the latest lip binary is available before running args.
 func (c *LipClient) RunLipCommand(ctx context.Context, serverPath string, args ...string) (*CommandResult, error) {
-	lipPath, found := c.FindLipPath(serverPath)
-	if !found {
-		return nil, fmt.Errorf("lip is not installed. Please install LIP before running package operations")
+	lipPath, err := c.EnsureLatestLip(ctx, serverPath, nil)
+	if err != nil {
+		return &CommandResult{
+			Success:  false,
+			ExitCode: -1,
+			Error:    err.Error(),
+		}, err
 	}
 
 	cmd := exec.CommandContext(ctx, lipPath, args...)
-
 	if serverPath != "" {
 		cleanDir := filepath.Clean(serverPath)
 		_ = os.MkdirAll(cleanDir, 0755)
@@ -139,21 +500,20 @@ func (c *LipClient) RunLipCommand(ctx context.Context, serverPath string, args .
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	err := cmd.Run()
+	runErr := cmd.Run()
 	res := &CommandResult{
 		ExitCode: 0,
 		Stdout:   stdoutBuf.String(),
 		Stderr:   stderrBuf.String(),
 	}
-
-	if err != nil {
+	if runErr != nil {
 		res.Success = false
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
 			res.ExitCode = exitErr.ExitCode()
 		} else {
 			res.ExitCode = -1
 		}
-		res.Error = err.Error()
+		res.Error = runErr.Error()
 	} else {
 		res.Success = true
 	}
@@ -161,128 +521,14 @@ func (c *LipClient) RunLipCommand(ctx context.Context, serverPath string, args .
 	return res, nil
 }
 
-// InstallPackage runs `lip install <pkg>`
+// InstallPackage runs `lip install <pkg> -y`
 func (c *LipClient) InstallPackage(ctx context.Context, serverPath, pkgIdentifier string) (*CommandResult, error) {
 	return c.RunLipCommand(ctx, serverPath, "install", pkgIdentifier, "-y")
 }
 
-// UpdatePackage runs `lip update <pkg>`
+// UpdatePackage runs `lip update <pkg> -y`
 func (c *LipClient) UpdatePackage(ctx context.Context, serverPath, pkgIdentifier string) (*CommandResult, error) {
 	return c.RunLipCommand(ctx, serverPath, "update", pkgIdentifier, "-y")
-}
-
-// InstallLipBinary downloads and extracts latest LIP release to user tools directory
-func (c *LipClient) InstallLipBinary() (string, error) {
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	toolsDir := filepath.Join(userHome, ".llsm", "tools")
-	if err := os.MkdirAll(toolsDir, 0755); err != nil {
-		return "", err
-	}
-
-	targetExe := filepath.Join(toolsDir, "lip.exe")
-
-	// Fast Path 1: Check if targetExe already exists and is valid
-	if fi, err := os.Stat(targetExe); err == nil && fi.Size() > 1000 {
-		c.customLipPath = targetExe
-		return targetExe, nil
-	}
-
-	// Fast Path 2: Check if lip is already available on the system
-	if existing, found := c.FindLipPath(""); found && existing != targetExe {
-		if err := copyLipFile(existing, targetExe); err == nil {
-			c.customLipPath = targetExe
-			return targetExe, nil
-		}
-		c.customLipPath = existing
-		return existing, nil
-	}
-
-	// Determine download URLs: prioritize high-speed mirror and direct release asset
-	candidateURLs := []string{
-		"https://ghproxy.net/https://github.com/futrime/lip/releases/download/v0.34.8/lip-0.34.8-win-x64.zip",
-		"https://github.com/futrime/lip/releases/download/v0.34.8/lip-0.34.8-win-x64.zip",
-	}
-
-	// Quick check for newer release URL with 2-second timeout
-	if latestURL := resolveLipDownloadURL(); latestURL != "" && latestURL != candidateURLs[1] {
-		candidateURLs = append([]string{latestURL}, candidateURLs...)
-	}
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	var lastErr error
-	var body []byte
-
-	for _, downloadURL := range candidateURLs {
-		if downloadURL == "" {
-			continue
-		}
-		req, err := http.NewRequest("GET", downloadURL, nil)
-		if err != nil {
-			continue
-		}
-		req.Header.Set("User-Agent", "LeviLaminaServerManager/1.0")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("HTTP error %d downloading from %s", resp.StatusCode, downloadURL)
-			resp.Body.Close()
-			continue
-		}
-
-		body, err = io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if len(body) > 1000 {
-			lastErr = nil
-			break
-		}
-	}
-
-	if lastErr != nil || len(body) == 0 {
-		return "", fmt.Errorf("failed to download lip binary from all sources: %v", lastErr)
-	}
-
-	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
-	if err != nil {
-		return "", fmt.Errorf("invalid lip zip archive: %w", err)
-	}
-
-	for _, f := range zr.File {
-		if strings.EqualFold(filepath.Base(f.Name), "lip.exe") {
-			rc, err := f.Open()
-			if err != nil {
-				return "", err
-			}
-			defer rc.Close()
-
-			out, err := os.OpenFile(targetExe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-			if err != nil {
-				return "", err
-			}
-			defer out.Close()
-
-			_, err = io.Copy(out, rc)
-			if err != nil {
-				return "", err
-			}
-			c.customLipPath = targetExe
-			return targetExe, nil
-		}
-	}
-
-	return "", fmt.Errorf("lip.exe not found inside downloaded release archive")
 }
 
 func copyLipFile(src, dst string) error {
@@ -295,40 +541,19 @@ func copyLipFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
-
-	out, err := os.Create(dst)
+	tmp := dst + ".tmp"
+	out, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	_, err = io.Copy(out, in)
-	return err
-}
-
-func resolveLipDownloadURL() string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/LiteLDev/lip/releases/latest", nil)
-	if err == nil {
-		req.Header.Set("User-Agent", "LeviLaminaServerManager/1.0")
-		resp, err := client.Do(req)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			defer resp.Body.Close()
-			var release struct {
-				Assets []struct {
-					Name               string `json:"name"`
-					BrowserDownloadURL string `json:"browser_download_url"`
-				} `json:"assets"`
-			}
-			if json.NewDecoder(resp.Body).Decode(&release) == nil {
-				for _, a := range release.Assets {
-					name := strings.ToLower(a.Name)
-					if strings.Contains(name, "win") && strings.Contains(name, "x64") && strings.HasSuffix(name, ".zip") && !strings.Contains(name, "arm") {
-						return a.BrowserDownloadURL
-					}
-				}
-			}
-		}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
+		return err
 	}
-	return "https://github.com/futrime/lip/releases/download/v0.34.8/lip-0.34.8-win-x64.zip"
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }

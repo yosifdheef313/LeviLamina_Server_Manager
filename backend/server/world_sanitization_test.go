@@ -55,7 +55,7 @@ func TestCreateServer_NeverUsesBedrockLevel(t *testing.T) {
 	}
 }
 
-func TestRescanServer_PurgesBedrockLevelAndRestoresRealWorld(t *testing.T) {
+func TestRescanServer_PreservesBedrockLevelAndRestoresRealWorld(t *testing.T) {
 	tempDir := t.TempDir()
 	db, err := database.NewDatabaseWithPath(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -89,24 +89,23 @@ func TestRescanServer_PurgesBedrockLevelAndRestoresRealWorld(t *testing.T) {
 		t.Fatalf("RescanServer failed: %v", err)
 	}
 
-	// ActiveWorld should remain CustomWorld and NOT degrade to Bedrock level
-	if updated.ActiveWorld != "CustomWorld" {
-		t.Errorf("expected ActiveWorld to remain 'CustomWorld', got '%s'", updated.ActiveWorld)
+	// RescanServer must respect server.properties level-name without silently overwriting or deleting Bedrock level
+	if updated.ActiveWorld != "Bedrock level" {
+		t.Errorf("expected ActiveWorld to respect server.properties 'Bedrock level', got '%s'", updated.ActiveWorld)
 	}
 
-	// server.properties level-name must be restored
 	propsAfter, _ := LoadProperties(serverLocation)
-	if propsAfter.Get("level-name", "") != "CustomWorld" {
-		t.Errorf("expected level-name in props to be 'CustomWorld', got '%s'", propsAfter.Get("level-name", ""))
+	if propsAfter.Get("level-name", "") != "Bedrock level" {
+		t.Errorf("expected level-name in props to remain 'Bedrock level', got '%s'", propsAfter.Get("level-name", ""))
 	}
 
-	// worlds/Bedrock level must have been purged
-	if _, err := os.Stat(bedrockLevelDir); !os.IsNotExist(err) {
-		t.Errorf("expected worlds/Bedrock level to be purged from disk")
+	// worlds/Bedrock level must NOT be silently deleted (avoid destroying real user saves)
+	if _, err := os.Stat(bedrockLevelDir); os.IsNotExist(err) {
+		t.Errorf("expected worlds/Bedrock level to be preserved on disk")
 	}
 }
 
-func TestSetActiveWorld_PurgesBedrockLevel(t *testing.T) {
+func TestSetActiveWorld_PreservesBedrockLevel(t *testing.T) {
 	tempDir := t.TempDir()
 	db, err := database.NewDatabaseWithPath(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -136,8 +135,8 @@ func TestSetActiveWorld_PurgesBedrockLevel(t *testing.T) {
 		t.Fatalf("SetActiveWorld failed: %v", err)
 	}
 
-	// Bedrock level should be deleted completely
-	if _, err := os.Stat(filepath.Join(serverLocation, "worlds", "Bedrock level")); !os.IsNotExist(err) {
-		t.Errorf("expected Bedrock level to be deleted even if it had a db/ folder")
+	// Bedrock level must remain untouched on disk
+	if _, err := os.Stat(filepath.Join(serverLocation, "worlds", "Bedrock level")); os.IsNotExist(err) {
+		t.Errorf("expected Bedrock level to be preserved when switching active world")
 	}
 }

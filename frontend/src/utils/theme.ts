@@ -110,15 +110,28 @@ export function applyThemeMode(mode: ThemeMode) {
   }
 }
 
-export type GuiScale = '75%' | '85%' | '90%' | '100%' | '110%' | '125%' | '150%';
+export type GuiScale = string;
+
+export const MIN_GUI_SCALE = 75;
+export const MAX_GUI_SCALE = 150;
+
+export function parseGuiScaleNumber(scale: string | number | undefined | null): number {
+  if (typeof scale === 'number' && !Number.isNaN(scale)) {
+    return Math.min(MAX_GUI_SCALE, Math.max(MIN_GUI_SCALE, Math.round(scale * 10) / 10));
+  }
+  const num = parseFloat(String(scale || '100').replace('%', '').trim());
+  if (Number.isNaN(num)) return 100;
+  return Math.min(MAX_GUI_SCALE, Math.max(MIN_GUI_SCALE, Math.round(num * 10) / 10));
+}
 
 export function applyGuiScale(scale: string | number) {
+  const num = parseGuiScaleNumber(scale);
+  const scaleFactor = num / 100;
+  const scaleVal = `${num}%`;
   const root = document.documentElement;
-  let scaleVal = typeof scale === 'number' ? `${scale}%` : scale;
-  if (!scaleVal.endsWith('%')) {
-    scaleVal = `${scaleVal}%`;
-  }
-  (root.style as any).zoom = scaleVal;
+  root.style.setProperty('--gui-scale', String(scaleFactor));
+  // Apply zoom smoothly on #root via CSS var and keep viewport 100% locked with zero clipping or gaps.
+  (root.style as any).zoom = scaleFactor === 1 ? '' : String(scaleFactor);
   try {
     localStorage.setItem('llsm_gui_scale', scaleVal);
   } catch {}

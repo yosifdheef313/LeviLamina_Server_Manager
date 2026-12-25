@@ -151,8 +151,17 @@ export function checkBedrinthPackageCompatibility(
     }
   }
 
+  // 0. If v5 metadata explicitly declares side without "server", warn user
+  if (Array.isArray(pkg.side) && pkg.side.length > 0 && !pkg.side.some(s => String(s).toLowerCase() === 'server')) {
+    return {
+      isSupported: false,
+      reason: `Client-only package (${pkg.side.join(', ')}) — not built for dedicated servers.`,
+    };
+  }
+
   // 1. If user has chosen a specific version:
-  const versionToCheck = selectedVersion || pkg.versions[0] || '';
+  const versions = Array.isArray(pkg.versions) ? pkg.versions : [];
+  const versionToCheck = selectedVersion || versions[0] || '';
   if (versionToCheck) {
     // If version contains branch identifier like "0.3.1-mc26.40"
     const mcMatch = versionToCheck.match(/mc(\d+\.\d+)/i);
@@ -169,7 +178,7 @@ export function checkBedrinthPackageCompatibility(
     if (versionToCheck.startsWith('26.')) {
       const verBranch = extractLeviLaminaBranch(versionToCheck);
       // Check if any version in the package supports serverBranch
-      const hasBranchVersion = pkg.versions.some(v => extractLeviLaminaBranch(v) === serverBranch);
+      const hasBranchVersion = versions.some(v => extractLeviLaminaBranch(v) === serverBranch);
       if (!hasBranchVersion && verBranch !== serverBranch) {
         return {
           isSupported: false,

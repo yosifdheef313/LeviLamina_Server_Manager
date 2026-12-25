@@ -36,6 +36,8 @@ type ProcessSupervisor struct {
 	stdin                io.WriteCloser
 	status               models.ServerStatus
 	serverPath           string
+	serverPort           int
+	job                  *processJob
 	startTime            time.Time
 	intentionalStop      bool
 	portConflictDetected bool
@@ -134,27 +136,28 @@ func (ps *ProcessSupervisor) Start(serverPath string, autoRestart bool) error {
 		for _, line := range strings.Split(string(propsData), "\n") {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "server-port=") {
-				if p, pErr := strconv.Atoi(strings.TrimPrefix(line, "server-port=")); pErr == nil && p > 0 {
+				if p, pErr := strconv.Atoi(strings.TrimPrefix(line, "server-port=")); pErr == nil && p > 0 && p <= 65535 {
 					targetPort = p
 				}
 			} else if strings.HasPrefix(line, "server-portv6=") {
-				if p, pErr := strconv.Atoi(strings.TrimPrefix(line, "server-portv6=")); pErr == nil && p > 0 {
+				if p, pErr := strconv.Atoi(strings.TrimPrefix(line, "server-portv6=")); pErr == nil && p > 0 && p <= 65535 {
 					targetPortV6 = p
 				}
 			}
 		}
 	}
+	ps.serverPort = targetPort
 
-	// Terminate any lingering background BDS processes to prevent port conflicts or world database locking
-	killMod := exec.Command("taskkill", "/F", "/IM", "bedrock_server_mod.exe", "/T")
-	killMod.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	_ = killMod.Run()
+	// Clean up any previous process tree owned by this supervisor via its Job Object
+	// (never kill unrelated bedrock_server.exe processes running elsewhere on the PC).
+	if ps.job != nil {
+		_ = ps.job.Terminate(1)
+		_ = ps.job.Close()
+		ps.job = nil
+	}
 
-	killBds := exec.Command("taskkill", "/F", "/IM", "bedrock_server.exe", "/T")
-	killBds.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	_ = killBds.Run()
-
-	// Wait up to 2 seconds for Windows networking stack to completely release UDP sockets
+	// Wait up to 2 seconds for Windows networking stack to release UDP sockets
+	portReady := false
 	for attempt := 0; attempt < 8; attempt++ {
 		c4, err4 := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: targetPort})
 		if err4 != nil {
@@ -169,7 +172,12 @@ func (ps *ProcessSupervisor) Start(serverPath string, autoRestart bool) error {
 			continue
 		}
 		c6.Close()
+		portReady = true
 		break
+	}
+	if !portReady {
+		ps.mu.Unlock()
+		return fmt.Errorf("ERR_PORT_IN_USE: UDP port %d (or IPv6 port %d) is already in use by another process", targetPort, targetPortV6)
 	}
 
 	// Executable selection: prioritize LeviLamina loader binary over stock BDS
@@ -217,7 +225,17 @@ func (ps *ProcessSupervisor) Start(serverPath string, autoRestart bool) error {
 		stdout.Close()
 		stderr.Close()
 		ps.mu.Unlock()
-		return fmt.Errorf("failed to start server process: %w", err)
+		return fmt.Errorf("ERR_SERVER_START_FAILED: failed to start server process: %w", err)
+	}
+
+	// Attach the child process to a Windows Job Object with KILL_ON_JOB_CLOSE
+	// so crashing/exiting the manager never leaves an orphaned BDS process behind.
+	if job, jErr := newKillOnCloseJob(); jErr == nil {
+		if aErr := job.AssignPID(cmd.Process.Pid); aErr == nil {
+			ps.job = job
+		} else {
+			_ = job.Close()
+		}
 	}
 
 	ps.cmd = cmd
@@ -337,23 +355,32 @@ func (ps *ProcessSupervisor) readStream(reader io.Reader) {
 	}
 }
 
-// GetTickMetrics returns the real TPS and MSPT metrics computed from the engine
-func (ps *ProcessSupervisor) GetTickMetrics() (*float64, *float64) {
+// GetTickMetrics returns real TPS and MSPT metrics reported by BDS lag warnings
+// or server profiler plugins (e.g. LeviOptimize). When no sample was reported
+// within the last 15 seconds, returns (nil, nil, false) so telemetry never fakes numbers.
+func (ps *ProcessSupervisor) GetTickMetrics() (*float64, *float64, bool) {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
 
 	if ps.status != models.StatusOnline {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	if !ps.lastTickLagTime.IsZero() && time.Since(ps.lastTickLagTime) < 15*time.Second {
-		return ps.lastReportedTPS, ps.lastReportedMSPT
+		return ps.lastReportedTPS, ps.lastReportedMSPT, true
 	}
 
-	defaultTPS := 20.0
-	// If no lag warning or active profiler (e.g. LeviOptimize) has reported specific MSPT,
-	// return nil for MSPT so telemetry accurately reflects Nominal (< 50 ms) rather than a guessed number.
-	return &defaultTPS, nil
+	return nil, nil, false
+}
+
+// GetServerPort returns the configured IPv4 UDP port of the active server.
+func (ps *ProcessSupervisor) GetServerPort() int {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	if ps.serverPort > 0 {
+		return ps.serverPort
+	}
+	return 19132
 }
 
 func (ps *ProcessSupervisor) waitProcess(cmd *exec.Cmd) {
@@ -380,6 +407,10 @@ func (ps *ProcessSupervisor) waitProcess(cmd *exec.Cmd) {
 	ps.status = newStatus
 	ps.cmd = nil
 	ps.stdin = nil
+	if ps.job != nil {
+		_ = ps.job.Close()
+		ps.job = nil
+	}
 	autoRestart := ps.autoRestart && !wasIntentional
 	serverPath := ps.serverPath
 
@@ -446,19 +477,32 @@ func (ps *ProcessSupervisor) Stop(ctx context.Context) error {
 		}
 	}()
 
+	forceKillOwned := func() {
+		ps.mu.Lock()
+		job := ps.job
+		ps.job = nil
+		ps.mu.Unlock()
+		if job != nil {
+			_ = job.Terminate(1)
+			_ = job.Close()
+		}
+		if cmd != nil && cmd.Process != nil {
+			killCmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid))
+			killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+			_ = killCmd.Run()
+			_ = cmd.Process.Kill()
+		}
+	}
+
 	select {
 	case <-done:
 		return nil
 	case <-time.After(10 * time.Second):
-		// Force kill if not stopped within 10s
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		// Force kill only the process tree we own if not stopped within 10s
+		forceKillOwned()
 		return nil
 	case <-ctx.Done():
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		forceKillOwned()
 		return ctx.Err()
 	}
 }
@@ -500,15 +544,11 @@ func (ps *ProcessSupervisor) broadcastStatus(s models.ServerStatus, exitCode int
 
 func containsAny(s string, substrs ...string) bool {
 	for _, sub := range substrs {
-		if sub != "" && (s == sub || len(s) > len(sub) && (s[:len(sub)] == sub || s[len(s)-len(sub):] == sub || stringsContains(s, sub))) {
+		if sub != "" && strings.Contains(s, sub) {
 			return true
 		}
 	}
 	return false
-}
-
-func stringsContains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || filepath.Base(s) != "")
 }
 
 func (ps *ProcessSupervisor) GetActivePlayers() []models.ServerPlayer {

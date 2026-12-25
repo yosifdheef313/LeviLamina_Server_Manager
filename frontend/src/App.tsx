@@ -37,6 +37,7 @@ import { About } from './pages/About';
 import { Logs } from './pages/Logs';
 import { UpdatesPage } from './pages/UpdatesPage';
 import { ModalAlert, showDialog } from './components/ModalAlert';
+import { ResizeHandles } from './components/ResizeHandles';
 import { UpdatesModal } from './components/UpdatesModal';
 import { XboxLoginModal } from './components/XboxLoginModal';
 import { XboxWelcomeBanner } from './components/XboxWelcomeBanner';
@@ -182,16 +183,22 @@ export const App: React.FC = () => {
     loadServers();
 
     // Listen to real-time events emitted by Go backend via Wails
+    const cleanups: Array<() => void> = [];
     if (window.runtime?.EventsOn) {
-      window.runtime.EventsOn('server:console', (line: string) => {
+      const addListener = (ev: string, cb: (...args: any[]) => void) => {
+        const off = window.runtime?.EventsOn(ev, cb);
+        if (typeof off === 'function') cleanups.push(off);
+      };
+
+      addListener('server:console', (line: string) => {
         setLogs(prev => [...prev.slice(-1999), line]);
       });
 
-      window.runtime.EventsOn('server:status', (data: { status: ServerStatus; exitCode: number }) => {
+      addListener('server:status', (data: { status: ServerStatus; exitCode: number }) => {
         setServerStatus(data.status);
       });
 
-      window.runtime.EventsOn('server:setup_progress', (data: any) => {
+      addListener('server:setup_progress', (data: any) => {
         setWizardStatus(prev => ({
           ...prev,
           isInstalling: data.percent < 100,
@@ -200,7 +207,30 @@ export const App: React.FC = () => {
           step: data.step || 7,
         }));
       });
+
+      addListener('app:updated', (data: any) => {
+        showDialog({
+          title: 'Update Complete',
+          message: `LeviLamina Server Manager updated and restarted on v${data?.version || ''}.`,
+          type: 'success',
+        });
+      });
+
+      addListener('lip:status', (data: any) => {
+        if (data?.status === 'error' && data?.error) {
+          showDialog({
+            title: 'LIP Auto-Update Issue',
+            message: String(data.error),
+            detailedOutput: String(data.error),
+            type: 'warning',
+          });
+        }
+      });
     }
+
+    return () => {
+      cleanups.forEach(fn => fn());
+    };
   }, []);
 
   // Global Keyboard Shortcuts (F11 Fullscreen, 'd' -> Dashboard, 'p' -> Players, etc. when not typing)
@@ -307,6 +337,7 @@ export const App: React.FC = () => {
 
       const active = await Api.getActiveServer();
       if (active) {
+        localStorage.setItem('llsm_active_server_id', active.id);
         setActiveServer(active);
         loadWorlds(active.id);
         const st = await Api.getServerStatus(active.id);
@@ -331,6 +362,7 @@ export const App: React.FC = () => {
       // Refresh active server so activeWorld stays perfectly synchronized
       const active = await Api.getActiveServer();
       if (active) {
+        localStorage.setItem('llsm_active_server_id', active.id);
         setActiveServer(active);
         setServers(prev => prev.map(s => s.id === active.id ? active : s));
       }
@@ -343,6 +375,7 @@ export const App: React.FC = () => {
   const handleSelectServer = async (server: Server) => {
     try {
       await Api.setActiveServer(server.id);
+      localStorage.setItem('llsm_active_server_id', server.id);
       setActiveServer(server);
       loadWorlds(server.id);
       const st = await Api.getServerStatus(server.id);
@@ -639,6 +672,7 @@ export const App: React.FC = () => {
       </div>
 
       <ModalAlert />
+      <ResizeHandles />
 
       {/* Dynamic Updates Center Modal */}
       <UpdatesModal

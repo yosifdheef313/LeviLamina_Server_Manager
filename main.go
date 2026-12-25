@@ -5,7 +5,6 @@ import (
 	"embed"
 	"fmt"
 	"os"
-	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2"
@@ -15,6 +14,7 @@ import (
 	syswindows "golang.org/x/sys/windows"
 
 	"levilamina-server-manager/backend"
+	"levilamina-server-manager/backend/selfupdate"
 )
 
 //go:embed all:frontend/dist
@@ -47,6 +47,11 @@ func forceWindowToFront() {
 }
 
 func main() {
+	// Handle headless self-update replacement before creating any GUI or taking the single-instance lock.
+	if selfupdate.HandleHelperInvocation(os.Args) {
+		os.Exit(0)
+	}
+
 	app, err := backend.NewApp()
 	if err != nil {
 		showNativeError("LeviLamina Server Manager - Startup Error",
@@ -58,8 +63,8 @@ func main() {
 		Title:     "LeviLamina Server Manager",
 		Width:     1320,
 		Height:    860,
-		MinWidth:  1080,
-		MinHeight: 700,
+		MinWidth:  880,
+		MinHeight: 560,
 		Frameless: true,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
@@ -68,17 +73,10 @@ func main() {
 		OnStartup:        app.Startup,
 		OnShutdown: func(ctx context.Context) {
 			app.Shutdown(ctx)
-			go func() {
-				time.Sleep(200 * time.Millisecond)
-				os.Exit(0)
-			}()
 		},
 		OnBeforeClose: func(ctx context.Context) bool {
+			// Allow graceful shutdown to finish in OnShutdown without racing os.Exit.
 			app.Shutdown(ctx)
-			go func() {
-				time.Sleep(300 * time.Millisecond)
-				os.Exit(0)
-			}()
 			return false
 		},
 		Bind: []interface{}{
@@ -92,13 +90,13 @@ func main() {
 			WindowIsTranslucent:               false,
 			BackdropType:                      windows.Mica,
 			DisableFramelessWindowDecorations: false,
+			ResizeDebounceMS:                  10,
 		},
 		// Single-instance lock: if this app is already running, the second launch
 		// is silently dropped and the original window is restored & focused instead.
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "e3b0c442-98fc-1c14-b39f-4c8c3b2e8e7d",
 			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
-				// Use Wails runtime to unminimise + show, then Win32 to force focus
 				app.BringToFront()
 				forceWindowToFront()
 			},

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -189,19 +188,7 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 			_ = os.WriteFile(filepath.Join(serverPath, "permissions.json"), origPermissionsData, 0644)
 		}
 	} else {
-		// If download failed and BDS is not present, check if bdsdown tool exists in server
-		bdsDownPath := filepath.Join(serverPath, "bdsdown.exe")
-		if _, err := os.Stat(bdsDownPath); err == nil {
-			progress(2, totalSteps, 40, "Downloading BDS via bdsdown tool...")
-			cmd := exec.CommandContext(ctx, bdsDownPath)
-			cmd.Dir = serverPath
-			_ = cmd.Run()
-		}
-		if _, err := os.Stat(bdsExePath); err == nil {
-			progress(2, totalSteps, 50, "BDS runtime initialized successfully.")
-		} else {
-			return fmt.Errorf("could not download Bedrock Dedicated Server from network. Please check your internet connection and retry.")
-		}
+		return fmt.Errorf("ERR_BDS_MISSING: could not download Bedrock Dedicated Server from network. Check your internet connection and retry")
 	}
 
 	// ---------------- Step 3: Download & Install LeviLamina Loader ----------------
@@ -233,8 +220,11 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 					if err == nil && len(llData) > 0 {
 						progress(3, totalSteps, 75, "Extracting LeviLamina framework files...")
 						zr, err := zip.NewReader(bytes.NewReader(llData), int64(len(llData)))
-						if err == nil {
-							_ = security.ExtractZipSafely(zr, serverPath, 1024*1024*1024, true)
+						if err != nil {
+							return fmt.Errorf("ERR_LL_MISSING: invalid LeviLamina release archive: %w", err)
+						}
+						if err := security.ExtractZipSafely(zr, serverPath, 1024*1024*1024, true); err != nil {
+							return fmt.Errorf("ERR_LL_MISSING: failed to extract LeviLamina archive: %w", err)
 						}
 					}
 				} else if resp != nil {
@@ -244,30 +234,20 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		}
 	}
 
-	// ---------------- Step 4: Setup LIP Package Manager ----------------
-	progress(4, totalSteps, 85, "Configuring LIP package manager...")
-	lipPath, found := se.lipClient.FindLipPath(serverPath)
-	if !found {
-		progress(4, totalSteps, 86, "Installing LIP package manager tool...")
-		var err error
-		lipPath, err = se.lipClient.InstallLipBinary()
-		if err != nil {
-			// Non-fatal, continue server configuration
-		}
+	// ---------------- Step 4: Ensure Latest LIP Package Manager (Mandatory) ----------------
+	progress(4, totalSteps, 85, "Ensuring latest LIP package manager is installed and up to date...")
+	lipPath, lipErr := se.lipClient.EnsureLatestLip(ctx, serverPath, func(msg string) {
+		progress(4, totalSteps, 87, msg)
+	})
+	if lipErr != nil {
+		return fmt.Errorf("ERR_LIP_MISSING: failed to install or update mandatory LIP CLI: %w", lipErr)
 	}
-
-	// Copy lip.exe into server directory as well for convenience
 	if lipPath != "" {
 		serverLip := filepath.Join(serverPath, "lip.exe")
-		if _, err := os.Stat(serverLip); os.IsNotExist(err) {
-			_ = copyFile(lipPath, serverLip)
-		}
-	} else {
-		userHome, _ := os.UserHomeDir()
-		appToolLip := filepath.Join(userHome, ".llsm", "tools", "lip.exe")
-		if _, err := os.Stat(appToolLip); err == nil {
-			serverLip := filepath.Join(serverPath, "lip.exe")
-			_ = copyFile(appToolLip, serverLip)
+		if !strings.EqualFold(filepath.Clean(lipPath), filepath.Clean(serverLip)) {
+			if _, err := os.Stat(serverLip); os.IsNotExist(err) {
+				_ = copyFile(lipPath, serverLip)
+			}
 		}
 	}
 
@@ -288,15 +268,14 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		cancel()
 	}
 
-	// Guard: Ensure level-name in server.properties is NEVER "Bedrock level"
+	// Ensure valid default transport & preserve user's existing worlds and allow-cheats choice
 	if props, err := LoadProperties(serverPath); err == nil {
 		lvl := strings.TrimSpace(props.Get("level-name", ""))
-		if lvl == "" || strings.EqualFold(lvl, "Bedrock level") {
+		if lvl == "" {
 			targetWorld := "World"
-			entries, rErr := os.ReadDir(filepath.Join(serverPath, "worlds"))
-			if rErr == nil {
+			if entries, rErr := os.ReadDir(filepath.Join(serverPath, "worlds")); rErr == nil {
 				for _, e := range entries {
-					if e.IsDir() && !strings.EqualFold(e.Name(), "Bedrock level") {
+					if e.IsDir() {
 						targetWorld = e.Name()
 						break
 					}
@@ -310,12 +289,11 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		if props.Get("transport", "") == "" || strings.EqualFold(props.Get("transport", ""), "nethernet") {
 			props.Set("transport", "raknet")
 		}
-		props.Set("allow-cheats", "true")
+		if props.Get("allow-cheats", "") == "" {
+			props.Set("allow-cheats", "false")
+		}
 		_ = props.Save()
 	}
-
-	// Purge any unwanted "Bedrock level" world directory completely
-	_ = os.RemoveAll(filepath.Join(serverPath, "worlds", "Bedrock level"))
 
 	progress(4, totalSteps, 100, "Automated setup complete! Server is ready to start.")
 	return nil

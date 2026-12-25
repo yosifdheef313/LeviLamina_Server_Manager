@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import {
   Users,
   Heart,
@@ -16,6 +16,7 @@ import {
   BookOpen,
 } from "lucide-react";
 import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
+import { Api } from "../services/api";
 import { useI18n } from "../i18n";
 
 interface AboutProps {
@@ -24,6 +25,11 @@ interface AboutProps {
 
 export const About: React.FC<AboutProps> = ({ onNavigatePage }) => {
   const { t } = useI18n();
+  const [appVersion, setAppVersion] = useState("1.2.0");
+
+  useEffect(() => {
+    Api.getAppVersion().then((v) => { if (v) setAppVersion(v); }).catch(() => {});
+  }, []);
 
   const openUrl = (url: string) => {
     try {
@@ -238,7 +244,7 @@ export const About: React.FC<AboutProps> = ({ onNavigatePage }) => {
 
           {/* Bedrinth Packages */}
           <div
-            onClick={() => openUrl("https://pkg.levimc.org/")}
+            onClick={() => openUrl("https://levimc.org/mods/")}
             className="p-4 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 hover:border-purple-500/60 cursor-pointer transition-all space-y-2 group shadow-sm animate-settle"
             style={{ animationDelay: "100ms" }}
           >
@@ -383,7 +389,7 @@ export const About: React.FC<AboutProps> = ({ onNavigatePage }) => {
 
           <div className="text-[11px] text-slate-400 pt-3 border-t border-white/[0.06] flex items-center justify-between">
             <span>
-              {t("version", "Version")}: <strong>v2.0.0</strong>
+              {t("version", "Version")}: <strong>v{appVersion}</strong>
             </span>
             <span className="text-brand-400 font-semibold">
               {t("about.ecosystem", "LeviLamina Ecosystem")}

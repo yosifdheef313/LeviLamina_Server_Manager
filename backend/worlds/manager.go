@@ -22,6 +22,17 @@ func NewWorldManager() *WorldManager {
 	return &WorldManager{}
 }
 
+func validateWorldFolderName(folder string) error {
+	f := strings.TrimSpace(folder)
+	if f == "" || f == "." || f == ".." {
+		return fmt.Errorf("ERR_INVALID_WORLD_NAME: invalid world folder name")
+	}
+	if strings.ContainsRune(f, 0) || strings.Contains(f, "..") || strings.Contains(f, "/") || strings.Contains(f, "\\") || strings.Contains(f, ":") {
+		return fmt.Errorf("ERR_INVALID_WORLD_NAME: invalid world folder name: path traversal characters not permitted")
+	}
+	return nil
+}
+
 // ListWorlds scans serverPath/worlds and reads world details and pack configurations
 func (wm *WorldManager) ListWorlds(serverPath string) ([]models.World, error) {
 	worldsDir := filepath.Join(serverPath, "worlds")
@@ -33,11 +44,6 @@ func (wm *WorldManager) ListWorlds(serverPath string) ([]models.World, error) {
 	activeLevelName := ""
 	if props, err := server.LoadProperties(serverPath); err == nil {
 		activeLevelName = strings.TrimSpace(props.Get("level-name", ""))
-	}
-
-	// Single world policy: Clean up untouched or unwanted 'Bedrock level' placeholder before reading directory
-	if activeLevelName != "" && !strings.EqualFold(activeLevelName, "Bedrock level") {
-		_ = os.RemoveAll(filepath.Join(worldsDir, "Bedrock level"))
 	}
 
 	entries, err := os.ReadDir(worldsDir)
@@ -52,9 +58,6 @@ func (wm *WorldManager) ListWorlds(serverPath string) ([]models.World, error) {
 			continue
 		}
 		folderName := e.Name()
-		if strings.EqualFold(folderName, "Bedrock level") && !strings.EqualFold(activeLevelName, "Bedrock level") {
-			continue
-		}
 		worldDir := filepath.Join(worldsDir, folderName)
 
 		levelName := folderName
@@ -140,11 +143,8 @@ func (wm *WorldManager) CreateWorld(serverPath, folderName, displayName string) 
 // CreateWorldWithOptions creates a world with initial packs and configurations
 func (wm *WorldManager) CreateWorldWithOptions(serverPath string, opts models.WorldCreateOptions) error {
 	folder := strings.TrimSpace(opts.FolderName)
-	if folder == "" {
-		return fmt.Errorf("world folder name cannot be empty")
-	}
-	if strings.Contains(folder, "..") || strings.Contains(folder, "/") || strings.Contains(folder, "\\") {
-		return fmt.Errorf("invalid world folder name: path traversal characters not permitted")
+	if err := validateWorldFolderName(folder); err != nil {
+		return err
 	}
 
 	worldDir := filepath.Join(serverPath, "worlds", folder)
@@ -197,11 +197,6 @@ func (wm *WorldManager) CreateWorldWithOptions(serverPath string, opts models.Wo
 			}
 			_ = props.Save()
 		}
-
-		// Single world policy: Clean up untouched 'Bedrock level' placeholder unconditionally
-		if !strings.EqualFold(folder, "Bedrock level") {
-			_ = os.RemoveAll(filepath.Join(serverPath, "worlds", "Bedrock level"))
-		}
 	}
 
 	return nil
@@ -210,11 +205,8 @@ func (wm *WorldManager) CreateWorldWithOptions(serverPath string, opts models.Wo
 // DeleteWorld safely removes a world folder if it is not the active world
 func (wm *WorldManager) DeleteWorld(serverPath, folderName, activeWorld string) error {
 	folder := strings.TrimSpace(folderName)
-	if folder == "" {
-		return fmt.Errorf("folder name cannot be empty")
-	}
-	if strings.Contains(folder, "..") || strings.Contains(folder, "/") || strings.Contains(folder, "\\") {
-		return fmt.Errorf("invalid world folder name: path traversal characters not permitted")
+	if err := validateWorldFolderName(folder); err != nil {
+		return err
 	}
 
 	if strings.EqualFold(folder, activeWorld) {
@@ -231,6 +223,9 @@ func (wm *WorldManager) DeleteWorld(serverPath, folderName, activeWorld string) 
 
 // GetWorldOptions loads server.properties and world levelname.txt
 func (wm *WorldManager) GetWorldOptions(serverPath, worldFolder string) (*models.WorldOptions, error) {
+	if err := validateWorldFolderName(worldFolder); err != nil {
+		return nil, err
+	}
 	props, err := server.LoadProperties(serverPath)
 	if err != nil {
 		return nil, err
@@ -294,6 +289,9 @@ func (wm *WorldManager) GetWorldOptions(serverPath, worldFolder string) (*models
 
 // SaveWorldOptions updates server.properties and world levelname.txt, renaming folders when needed
 func (wm *WorldManager) SaveWorldOptions(serverPath, worldFolder string, opts models.WorldOptions) error {
+	if err := validateWorldFolderName(worldFolder); err != nil {
+		return err
+	}
 	props, err := server.LoadProperties(serverPath)
 	if err != nil {
 		return err
@@ -342,11 +340,7 @@ func (wm *WorldManager) SaveWorldOptions(serverPath, worldFolder string, opts mo
 	if opts.Difficulty != "" {
 		props.Set("difficulty", strings.ToLower(opts.Difficulty))
 	}
-	allowCheatsVal := opts.AllowCheats
-	if !allowCheatsVal {
-		allowCheatsVal = true
-	}
-	props.Set("allow-cheats", fmt.Sprintf("%t", allowCheatsVal))
+	props.Set("allow-cheats", fmt.Sprintf("%t", opts.AllowCheats))
 	props.Set("pvp", fmt.Sprintf("%t", opts.PVP))
 	props.Set("hardcore", fmt.Sprintf("%t", opts.Hardcore))
 	if opts.DefaultPlayerPermission != "" {
@@ -418,19 +412,14 @@ func (wm *WorldManager) SaveWorldOptions(serverPath, worldFolder string, opts mo
 		return err
 	}
 
-	// Single world policy: Clean up untouched 'Bedrock level' placeholder if not current world unconditionally
-	if !strings.EqualFold(activeTargetFolder, "Bedrock level") {
-		_ = os.RemoveAll(filepath.Join(serverPath, "worlds", "Bedrock level"))
-	}
-
 	return nil
 }
 
 // ReorderWorldPacks writes behavior/resource pack arrays in the specified order to commit priority
 func (wm *WorldManager) ReorderWorldPacks(serverPath, worldFolder string, behaviorPacks, resourcePacks []models.WorldPackRecord) error {
 	folder := strings.TrimSpace(worldFolder)
-	if folder == "" {
-		return fmt.Errorf("world folder name cannot be empty")
+	if err := validateWorldFolderName(folder); err != nil {
+		return err
 	}
 	worldDir := filepath.Join(serverPath, "worlds", folder)
 	if _, err := os.Stat(worldDir); os.IsNotExist(err) {

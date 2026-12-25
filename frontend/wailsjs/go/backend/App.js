@@ -14,12 +14,20 @@ export function AnalyzeAddon(arg1) {
   return window['go']['backend']['App']['AnalyzeAddon'](arg1);
 }
 
+export function ApplyAppUpdate() {
+  return window['go']['backend']['App']['ApplyAppUpdate']();
+}
+
 export function ApplyComponentUpdate(arg1, arg2, arg3, arg4) {
   return window['go']['backend']['App']['ApplyComponentUpdate'](arg1, arg2, arg3, arg4);
 }
 
 export function AssignAddonToWorld(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['backend']['App']['AssignAddonToWorld'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function AutoFixDiagnosticIssue(arg1, arg2) {
+  return window['go']['backend']['App']['AutoFixDiagnosticIssue'](arg1, arg2);
 }
 
 export function AutomateServerSetup(arg1) {
@@ -36,6 +44,10 @@ export function BringToFront() {
 
 export function CheckAllUpdates(arg1) {
   return window['go']['backend']['App']['CheckAllUpdates'](arg1);
+}
+
+export function CheckAppUpdate() {
+  return window['go']['backend']['App']['CheckAppUpdate']();
 }
 
 export function CheckCompatibility(arg1) {
@@ -66,12 +78,20 @@ export function ClearActivityLogs() {
   return window['go']['backend']['App']['ClearActivityLogs']();
 }
 
+export function ClearCacheOnly() {
+  return window['go']['backend']['App']['ClearCacheOnly']();
+}
+
 export function ClearXboxAccount() {
   return window['go']['backend']['App']['ClearXboxAccount']();
 }
 
 export function CreateBackup(arg1, arg2, arg3, arg4) {
   return window['go']['backend']['App']['CreateBackup'](arg1, arg2, arg3, arg4);
+}
+
+export function CreateBackupWithOptions(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['backend']['App']['CreateBackupWithOptions'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function CreateServer(arg1) {
@@ -84,6 +104,10 @@ export function CreateWorld(arg1, arg2, arg3) {
 
 export function CreateWorldWithOptions(arg1, arg2) {
   return window['go']['backend']['App']['CreateWorldWithOptions'](arg1, arg2);
+}
+
+export function DeleteBackup(arg1, arg2) {
+  return window['go']['backend']['App']['DeleteBackup'](arg1, arg2);
 }
 
 export function DeleteServer(arg1) {
@@ -118,12 +142,20 @@ export function EnableMod(arg1) {
   return window['go']['backend']['App']['EnableMod'](arg1);
 }
 
+export function EnsureLipReady(arg1) {
+  return window['go']['backend']['App']['EnsureLipReady'](arg1);
+}
+
 export function ExitApp() {
   return window['go']['backend']['App']['ExitApp']();
 }
 
 export function ExportAddon(arg1, arg2) {
   return window['go']['backend']['App']['ExportAddon'](arg1, arg2);
+}
+
+export function ExportBackupZip(arg1, arg2, arg3) {
+  return window['go']['backend']['App']['ExportBackupZip'](arg1, arg2, arg3);
 }
 
 export function FixNetworkAndJoinIssues(arg1) {
@@ -140,6 +172,14 @@ export function GetActivityLogs() {
 
 export function GetAppSettings() {
   return window['go']['backend']['App']['GetAppSettings']();
+}
+
+export function GetAppVersion() {
+  return window['go']['backend']['App']['GetAppVersion']();
+}
+
+export function GetBedrinthPackageVersions(arg1) {
+  return window['go']['backend']['App']['GetBedrinthPackageVersions'](arg1);
 }
 
 export function GetBedrinthPackages() {
@@ -378,6 +418,10 @@ export function RestoreBackup(arg1, arg2) {
   return window['go']['backend']['App']['RestoreBackup'](arg1, arg2);
 }
 
+export function RunDiagnostics(arg1) {
+  return window['go']['backend']['App']['RunDiagnostics'](arg1);
+}
+
 export function SaveAppSettings(arg1) {
   return window['go']['backend']['App']['SaveAppSettings'](arg1);
 }
@@ -420,6 +464,10 @@ export function SetActiveServer(arg1) {
 
 export function SetActiveWorld(arg1, arg2) {
   return window['go']['backend']['App']['SetActiveWorld'](arg1, arg2);
+}
+
+export function SetBackupPinned(arg1, arg2, arg3) {
+  return window['go']['backend']['App']['SetBackupPinned'](arg1, arg2, arg3);
 }
 
 export function SetExtensionEnabled(arg1, arg2) {
@@ -496,6 +544,10 @@ export function UninstallExtension(arg1) {
 
 export function UpdateLipPackage(arg1, arg2) {
   return window['go']['backend']['App']['UpdateLipPackage'](arg1, arg2);
+}
+
+export function VerifyBackup(arg1, arg2, arg3) {
+  return window['go']['backend']['App']['VerifyBackup'](arg1, arg2, arg3);
 }
 
 export function WipeEverything(arg1) {

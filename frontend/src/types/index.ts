@@ -36,9 +36,19 @@ export interface BedrinthPackage {
   tooth: string;
   name: string;
   description: string;
+  owner?: string;
   avatarUrl?: string;
+  projectUrl?: string;
+  detailUrl?: string;
   tags: string[];
+  kinds?: string[];
+  side?: string[];
+  platform?: string[];
+  gameVersions?: string[];
+  deps?: Record<string, string>;
   stars: number;
+  downloads?: number;
+  license?: string;
   updatedAt: string;
   versions: string[];
 }
@@ -109,9 +119,15 @@ export interface Backup {
   filePath: string;
   createdAt: string;
   sizeBytes: number;
+  rawSizeBytes?: number;
+  storedSizeBytes?: number;
+  compressionLevel?: number;
+  format?: 'emb1' | 'zip' | string;
   type: string;
   description: string;
   worldName?: string;
+  verification?: string;
+  pinned?: boolean;
 }
 
 export interface ServerMetrics {
@@ -125,6 +141,8 @@ export interface ServerMetrics {
   maxPlayers: number;
   tps: number | null;
   mspt: number | null;
+  pingLatencyMs?: number | null;
+  tickMeasured?: boolean;
 }
 
 export type CompatibilityStatus = 'COMPATIBLE' | 'WARNING' | 'INCOMPATIBLE' | 'UNKNOWN';
@@ -183,6 +201,8 @@ export interface WorldCreateOptions {
 export interface LipStatus {
   installed: boolean;
   version: string;
+  latestVersion?: string;
+  needsUpdate?: boolean;
   binaryPath?: string;
 }
 
@@ -269,6 +289,41 @@ export interface ComponentUpdate {
   releaseNotes?: string;
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  assetName?: string;
+  assetUrl?: string;
+  assetSize?: number;
+  assetSha256?: string;
+  publishedAt?: string;
+  error?: string;
+}
+
+export interface DiagnosticCheck {
+  code: string;
+  category: 'runtime' | 'network' | 'storage' | 'server' | 'tooling' | string;
+  title: string;
+  status: 'ok' | 'warn' | 'fail' | 'skip' | string;
+  message: string;
+  detail?: string;
+  autoFixable: boolean;
+  fixLabel?: string;
+  params?: Record<string, string>;
+}
+
+export interface DiagnosticReport {
+  checkedAt: string;
+  serverId?: string;
+  isAdmin: boolean;
+  checks: DiagnosticCheck[];
+  failCount: number;
+  warnCount: number;
+}
+
 export interface UpdateCheckReport {
   hasUpdates: boolean;
   checkedAt: string;
@@ -278,6 +333,7 @@ export interface UpdateCheckReport {
   loaderVersion: ComponentUpdate;
   lipVersion: ComponentUpdate;
   modUpdates: ComponentUpdate[];
+  appUpdate?: AppUpdateInfo | null;
   totalUpdatesCount: number;
 }
 

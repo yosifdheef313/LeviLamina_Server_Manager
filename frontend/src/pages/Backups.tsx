@@ -12,12 +12,14 @@ import {
   Settings,
   Trash2,
   ShieldCheck,
+  Pin,
+  Download,
   X
 } from 'lucide-react';
 import { Api } from '../services/api';
 import { Backup, Server, World } from '../types';
 import { CustomSelect } from '../components/CustomSelect';
-import { confirmAction } from '../components/ModalAlert';
+import { confirmAction, showDialog } from '../components/ModalAlert';
 import { useI18n } from '../i18n';
 
 interface BackupsProps {
@@ -40,6 +42,8 @@ export const Backups: React.FC<BackupsProps> = ({ server, worlds = [] }) => {
   const [backupType, setBackupType] = useState('FULL');
   const [targetWorld, setTargetWorld] = useState('');
   const [description, setDescription] = useState(t('backups.manualBackup', 'Manual Backup'));
+  const [compressionLevel, setCompressionLevel] = useState(3);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   // Automation & Retention Settings State
   const [backupInterval, setBackupInterval] = useState('60');
@@ -141,11 +145,12 @@ export const Backups: React.FC<BackupsProps> = ({ server, worlds = [] }) => {
 
     setCreating(true);
     try {
-      await Api.createBackup(
+      await Api.createBackupWithOptions(
         server.id,
         backupType,
         backupType === 'WORLD' ? targetWorld : '',
-        description
+        description,
+        compressionLevel
       );
       setShowCreateModal(false);
       setDescription(t('backups.manualBackup', 'Manual Backup'));
@@ -158,11 +163,92 @@ export const Backups: React.FC<BackupsProps> = ({ server, worlds = [] }) => {
     }
   };
 
+  const handleVerifyBackup = async (b: Backup) => {
+    if (!server) return;
+    setBusyId(b.id);
+    try {
+      await Api.verifyBackup(server.id, b.id, 'full');
+      showDialog({
+        title: 'Backup Verified',
+        message: `All chunks and SHA-256 checksums for "${b.fileName}" passed integrity verification.`,
+        type: 'success',
+      });
+      loadBackups();
+    } catch (err: any) {
+      showDialog({
+        title: 'Verification Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportZip = async (b: Backup) => {
+    if (!server) return;
+    const destZip = `${server.path}\\backups\\export_${b.id}.zip`;
+    setBusyId(b.id);
+    try {
+      await Api.exportBackupZip(server.id, b.id, destZip);
+      showDialog({
+        title: 'ZIP Exported',
+        message: `Exported standalone archive to ${destZip}`,
+        type: 'success',
+      });
+      loadBackups();
+    } catch (err: any) {
+      showDialog({
+        title: 'Export Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTogglePin = async (b: Backup) => {
+    if (!server) return;
+    setBusyId(b.id);
+    try {
+      await Api.setBackupPinned(server.id, b.id, !b.pinned);
+      loadBackups();
+    } catch (err: any) {
+      showDialog({ title: 'Pin Failed', message: err?.message || String(err), type: 'error' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteBackup = async (b: Backup) => {
+    if (!server) return;
+    const ok = await confirmAction({
+      title: 'Delete Backup?',
+      message: `Delete "${b.fileName}"? Unreferenced deduplicated chunks will be garbage-collected automatically.`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      isDestructive: true,
+    });
+    if (!ok) return;
+    setBusyId(b.id);
+    try {
+      await Api.deleteBackup(server.id, b.id);
+      loadBackups();
+      showDialog({ title: 'Backup Deleted', message: `Removed "${b.fileName}".`, type: 'info' });
+    } catch (err: any) {
+      showDialog({ title: 'Delete Blocked', message: err?.message || String(err), type: 'warning' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleExecuteRestore = async () => {
     if (!server || !restoreConfirmBackup) return;
     setRestoring(true);
     try {
-      await Api.restoreBackup(server.id, restoreConfirmBackup.filePath);
+      const target = restoreConfirmBackup.format === 'emb1' ? restoreConfirmBackup.id : restoreConfirmBackup.filePath;
+      await Api.restoreBackup(server.id, target);
       setRestoreConfirmBackup(null);
       alert(t('backupRestoredSuccess', 'Backup restored successfully!'));
     } catch (err: any) {
@@ -267,57 +353,136 @@ export const Backups: React.FC<BackupsProps> = ({ server, worlds = [] }) => {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {safeBackups.map((b) => (
+            {safeBackups.map((b) => {
+              const isEmb1 = b.format === 'emb1';
+              const rawBytes = b.rawSizeBytes || 0;
+              const storedBytes = b.storedSizeBytes || b.sizeBytes || 0;
+              const savedPct = rawBytes > 0 && storedBytes < rawBytes ? Math.round((1 - storedBytes / rawBytes) * 100) : 0;
+              const isBusy = busyId === b.id;
+
+              return (
               <div 
-                key={b.fileName}
-                className="bg-dark-850 rounded-xl border border-dark-750 p-4 flex flex-col justify-between space-y-4 hover:border-dark-650 transition-all"
+                key={b.id || b.fileName}
+                className={`bg-dark-850 rounded-xl border p-4 flex flex-col justify-between space-y-4 transition-all ${
+                  b.pinned ? 'border-amber-500/40' : 'border-dark-750 hover:border-dark-650'
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div className="truncate">
                       <h3 className="font-bold text-sm text-slate-100 truncate" title={b.fileName}>
-                        {b.fileName}
+                        {b.description || b.fileName}
                       </h3>
-                      <p className="text-[11px] text-slate-400 mt-0.5">{b.description || t('backups.snapshotBackup', 'Snapshot Backup')}</p>
+                      <p className="text-[10px] font-mono text-slate-500 mt-0.5 truncate" title={b.id || b.fileName}>
+                        {b.fileName}
+                      </p>
                     </div>
 
-                    <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider shrink-0 ${
-                      b.type === 'FULL' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
-                      b.type === 'PRE_INSTALL' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' :
-                      'bg-blue-500/10 text-blue-400 border border-blue-500/20'
-                    }`}>
-                      {b.type === 'FULL' ? t('fullBackup', 'FULL') : b.type}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase border ${
+                        isEmb1 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : 'bg-slate-500/10 text-slate-400 border-slate-500/25'
+                      }`}>
+                        {isEmb1 ? 'EMB1' : 'ZIP'}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
+                        b.type === 'FULL' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
+                        b.type === 'PRE_INSTALL' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' :
+                        'bg-blue-500/10 text-blue-400 border border-blue-500/20'
+                      }`}>
+                        {b.type === 'FULL' ? t('fullBackup', 'FULL') : b.type}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="space-y-1 my-3 text-[11px] text-slate-400">
                     <div className="flex items-center gap-1.5"><Clock size={13} /> {new Date(b.createdAt).toLocaleString()}</div>
-                    <div className="flex items-center gap-1.5"><HardDrive size={13} /> {formatSize(b.sizeBytes)}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <HardDrive size={13} />
+                      <span>{formatSize(storedBytes)}</span>
+                      {rawBytes > 0 && (
+                        <span className="text-[10px] text-slate-500">
+                          (raw {formatSize(rawBytes)}{savedPct > 0 ? ` · -${savedPct}%` : ''})
+                        </span>
+                      )}
+                    </div>
+                    {isEmb1 && (
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <ShieldCheck size={12} className={b.verification === 'verified' ? 'text-emerald-400' : 'text-slate-400'} />
+                        <span className={b.verification === 'verified' ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
+                          {b.verification === 'verified' ? 'SHA-256 Verified' : (b.verification || 'Pending verify')}
+                        </span>
+                        {b.compressionLevel !== undefined && (
+                          <span className="text-slate-500">· zlib L{b.compressionLevel}</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-dark-750/70 flex items-center justify-between">
+                <div className="pt-3 border-t border-dark-750/70 flex items-center justify-between gap-1.5 flex-wrap">
                   <button
                     onClick={() => setRestoreConfirmBackup(b)}
-                    className="px-3 py-1.5 rounded-lg bg-dark-750 hover:bg-dark-700 text-amber-400 font-semibold text-xs flex items-center gap-1.5 border border-dark-650 active:scale-95 transition-all"
+                    disabled={isBusy}
+                    className="px-2.5 py-1.5 rounded-lg bg-dark-750 hover:bg-dark-700 text-amber-400 font-semibold text-xs flex items-center gap-1.5 border border-dark-650 active:scale-95 transition-all disabled:opacity-50"
                   >
                     <RotateCcw size={13} /> {t('restoreBackup', 'Restore')}
                   </button>
 
-                  <button
-                    onClick={() => {
-                      if (server) {
-                        Api.openFolder(`${server.path}\\backups`);
-                      }
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-slate-200 transition-colors"
-                    title={t('openFolder', 'Open Backups Folder')}
-                  >
-                    <FolderOpen size={15} />
-                  </button>
+                  <div className="flex items-center gap-0.5">
+                    {isEmb1 && (
+                      <>
+                        <button
+                          onClick={() => handleVerifyBackup(b)}
+                          disabled={isBusy}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50"
+                          title="Verify SHA-256 Integrity"
+                        >
+                          <ShieldCheck size={14} className={isBusy ? 'animate-pulse' : ''} />
+                        </button>
+                        <button
+                          onClick={() => handleExportZip(b)}
+                          disabled={isBusy}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
+                          title="Export Standalone ZIP"
+                        >
+                          <Download size={14} />
+                        </button>
+                        <button
+                          onClick={() => handleTogglePin(b)}
+                          disabled={isBusy}
+                          className={`p-1.5 rounded-lg transition-colors disabled:opacity-50 ${
+                            b.pinned ? 'text-amber-400 bg-amber-500/10' : 'text-slate-400 hover:text-amber-400 hover:bg-amber-500/10'
+                          }`}
+                          title={b.pinned ? 'Unpin Backup' : 'Pin Backup (Protected from pruning)'}
+                        >
+                          <Pin size={14} />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => {
+                        if (server) {
+                          Api.openFolder(isEmb1 ? b.filePath : `${server.path}\\backups`);
+                        }
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition-colors"
+                      title={t('openFolder', 'Open Backups Folder')}
+                    >
+                      <FolderOpen size={14} />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteBackup(b)}
+                      disabled={isBusy}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+                      title="Delete Backup"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -522,6 +687,31 @@ export const Backups: React.FC<BackupsProps> = ({ server, worlds = [] }) => {
                   placeholder={t('backups.descPlaceholder', 'e.g. Pre-upgrade to 1.21.60')}
                   className="w-full bg-dark-850 border border-dark-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-brand-500"
                 />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-300">
+                    Compression Level (EMB1 Dedup Store)
+                  </label>
+                  <span className="text-[11px] font-mono text-brand-400 font-bold">
+                    Level {compressionLevel}{compressionLevel === 0 ? ' (Raw)' : compressionLevel === 3 ? ' (Balanced)' : compressionLevel === 9 ? ' (Max)' : ''}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={9}
+                  step={1}
+                  value={compressionLevel}
+                  onChange={(e) => setCompressionLevel(Number(e.target.value))}
+                  className="custom-slider w-full"
+                />
+                <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+                  <span>0 Fast</span>
+                  <span>3 Default</span>
+                  <span>9 Smallest</span>
+                </div>
               </div>
             </div>
 

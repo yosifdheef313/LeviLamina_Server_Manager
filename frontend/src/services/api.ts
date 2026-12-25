@@ -39,6 +39,8 @@ import {
   MarketplaceUpdateReport,
   CurseForgeUpdateReport,
   JoinHealthReport,
+  AppUpdateInfo,
+  DiagnosticReport,
   MCPEDLCatalogItem,
   MCPEDLDownloadFile,
   MCPEDLCatalogResponse
@@ -327,11 +329,20 @@ export const Api = {
       if (res && typeof res === 'object') {
         return {
           installed: Boolean(res.installed),
-          version: res.version || 'v0.34.8',
+          version: res.version || '',
+          latestVersion: res.latestVersion,
+          needsUpdate: Boolean(res.needsUpdate),
           binaryPath: res.binaryPath,
         };
       }
-      return { installed: Boolean(res), version: typeof res === 'string' ? res : 'v0.34.8' };
+      return { installed: Boolean(res), version: typeof res === 'string' ? res : '' };
+    }
+    return { installed: false, version: 'Not Installed' };
+  },
+
+  async ensureLipReady(serverId: string = ''): Promise<LipStatus> {
+    if (getBackend()?.EnsureLipReady) {
+      return await getBackend().EnsureLipReady(serverId);
     }
     return { installed: false, version: 'Not Installed' };
   },
@@ -350,10 +361,18 @@ export const Api = {
     throw new Error("Backend not available");
   },
 
-  // ---------------- Bedrinth (pkg.levimc.org) ----------------
+  // ---------------- Bedrinth (levimc.org/api/v5/mods/) ----------------
   async getBedrinthPackages(): Promise<BedrinthPackage[]> {
     if (getBackend()?.GetBedrinthPackages) {
       const res = await getBackend().GetBedrinthPackages();
+      return Array.isArray(res) ? res : [];
+    }
+    throw new Error('ERR_PKG_INDEX_UNAVAILABLE: Backend not available');
+  },
+
+  async getBedrinthPackageVersions(tooth: string): Promise<string[]> {
+    if (getBackend()?.GetBedrinthPackageVersions) {
+      const res = await getBackend().GetBedrinthPackageVersions(tooth);
       return Array.isArray(res) ? res : [];
     }
     return [];
@@ -452,6 +471,37 @@ export const Api = {
       return await getBackend().CreateBackup(serverId, backupType, worldName, description);
     }
     throw new Error("Backend not available");
+  },
+
+  async createBackupWithOptions(serverId: string, backupType: string, worldName: string, description: string, compressionLevel: number): Promise<Backup> {
+    if (getBackend()?.CreateBackupWithOptions) {
+      return await getBackend().CreateBackupWithOptions(serverId, backupType, worldName, description, compressionLevel);
+    }
+    return this.createBackup(serverId, backupType, worldName, description);
+  },
+
+  async verifyBackup(serverId: string, backupId: string, mode: 'quick' | 'full' | 'recover' = 'full'): Promise<void> {
+    if (getBackend()?.VerifyBackup) {
+      await getBackend().VerifyBackup(serverId, backupId, mode);
+    }
+  },
+
+  async exportBackupZip(serverId: string, backupId: string, destZip: string): Promise<void> {
+    if (getBackend()?.ExportBackupZip) {
+      await getBackend().ExportBackupZip(serverId, backupId, destZip);
+    }
+  },
+
+  async deleteBackup(serverId: string, backupId: string): Promise<void> {
+    if (getBackend()?.DeleteBackup) {
+      await getBackend().DeleteBackup(serverId, backupId);
+    }
+  },
+
+  async setBackupPinned(serverId: string, backupId: string, pinned: boolean): Promise<void> {
+    if (getBackend()?.SetBackupPinned) {
+      await getBackend().SetBackupPinned(serverId, backupId, pinned);
+    }
   },
 
   async restoreBackup(serverId: string, backupFilePath: string): Promise<void> {
@@ -672,10 +722,54 @@ export const Api = {
   },
 
   // ---------------- Factory Reset / Cache Purge ----------------
+  async clearCacheOnly(): Promise<void> {
+    if (getBackend()?.ClearCacheOnly) {
+      await getBackend().ClearCacheOnly();
+    } else if (getBackend()?.PurgeDownloadedCache) {
+      await getBackend().PurgeDownloadedCache();
+    }
+  },
+
   async purgeDownloadedCache(): Promise<void> {
     if (getBackend()?.PurgeDownloadedCache) {
       await getBackend().PurgeDownloadedCache();
     }
+  },
+
+  // ---------------- Self-Update & Diagnostics ----------------
+  async getAppVersion(): Promise<string> {
+    if (getBackend()?.GetAppVersion) {
+      return await getBackend().GetAppVersion();
+    }
+    return '1.2.0';
+  },
+
+  async checkAppUpdate(): Promise<AppUpdateInfo | null> {
+    if (getBackend()?.CheckAppUpdate) {
+      return await getBackend().CheckAppUpdate();
+    }
+    return null;
+  },
+
+  async applyAppUpdate(): Promise<AppUpdateInfo> {
+    if (getBackend()?.ApplyAppUpdate) {
+      return await getBackend().ApplyAppUpdate();
+    }
+    throw new Error('ERR_UPDATE_FAILED: Backend not available');
+  },
+
+  async runDiagnostics(serverId: string = ''): Promise<DiagnosticReport | null> {
+    if (getBackend()?.RunDiagnostics) {
+      return await getBackend().RunDiagnostics(serverId);
+    }
+    return null;
+  },
+
+  async autoFixDiagnosticIssue(serverId: string, code: string): Promise<string> {
+    if (getBackend()?.AutoFixDiagnosticIssue) {
+      return await getBackend().AutoFixDiagnosticIssue(serverId, code);
+    }
+    throw new Error('Backend not available');
   },
 
   // ---------------- Windows Platform Utilities ----------------

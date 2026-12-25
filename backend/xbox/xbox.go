@@ -74,26 +74,26 @@ func (m *XboxManager) FetchAvatarBase64(gamertag string) string {
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil || len(data) < 100 {
 		return m.defaultGamerpic(gamertag)
 	}
 
-	// Strictly validate magic bytes to avoid HTML error pages or corrupted responses
+	// Strictly validate magic bytes to avoid HTML error pages, SVGs, or corrupted responses
 	trimmed := bytes.TrimSpace(data)
 	if bytes.HasPrefix(trimmed, []byte("<!DOCTYPE")) || bytes.HasPrefix(trimmed, []byte("<html")) || bytes.Contains(trimmed, []byte("Server Error")) {
 		return m.defaultGamerpic(gamertag)
 	}
 
-	mimeType := "image/webp"
+	var mimeType string
 	if bytes.HasPrefix(data, []byte("\x89PNG")) {
 		mimeType = "image/png"
 	} else if bytes.HasPrefix(data, []byte("\xFF\xD8\xFF")) {
 		mimeType = "image/jpeg"
 	} else if bytes.HasPrefix(data, []byte("RIFF")) && len(data) > 12 && string(data[8:12]) == "WEBP" {
 		mimeType = "image/webp"
-	} else if bytes.HasPrefix(data, []byte("<svg")) {
-		mimeType = "image/svg+xml"
+	} else {
+		return m.defaultGamerpic(gamertag)
 	}
 
 	return fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data))
@@ -490,8 +490,8 @@ func (m *XboxManager) PollXboxDeviceAuth(deviceCode string) (*models.XboxAccount
 				pfLoginReq.Header.Set("X-PlayFab-TitleId", "b980a380")
 				if pfResp, err := m.client.Do(pfLoginReq); err == nil {
 					defer pfResp.Body.Close()
-					pfData, _ := io.ReadAll(pfResp.Body)
-					_ = os.WriteFile(filepath.Join(m.configDir, "playfab_entity_token.json"), pfData, 0644)
+					pfData, _ := io.ReadAll(io.LimitReader(pfResp.Body, 1*1024*1024))
+					_ = os.WriteFile(filepath.Join(m.configDir, "playfab_entity_token.json"), pfData, 0600)
 				}
 			}
 		}
@@ -505,7 +505,14 @@ func (m *XboxManager) PollXboxDeviceAuth(deviceCode string) (*models.XboxAccount
 	}
 
 	if gamertag == "" {
-		gamertag = "XboxUser_" + uhs[:6]
+		suffix := uhs
+		if len(suffix) > 6 {
+			suffix = suffix[:6]
+		}
+		if suffix == "" {
+			suffix = "Player"
+		}
+		gamertag = "XboxUser_" + suffix
 	}
 
 	avatarBase64 := m.FetchAvatarBase64(gamertag)

@@ -24,15 +24,18 @@ import {
   Copy,
   Check,
   ExternalLink,
-  LogOut
+  LogOut,
+  Wrench,
+  Activity,
+  Download
 } from 'lucide-react';
 import { Api } from '../services/api';
-import { AccentColor, ACCENT_PALETTES, applyAccentColor, ThemeMode, applyThemeMode, GuiScale, applyGuiScale } from '../utils/theme';
+import { AccentColor, ACCENT_PALETTES, applyAccentColor, ThemeMode, applyThemeMode, GuiScale, applyGuiScale, parseGuiScaleNumber } from '../utils/theme';
 import { getSafeAvatarUrl, DEFAULT_AVATAR_SVG } from '../utils/avatar';
 import { CustomSelect } from '../components/CustomSelect';
-import { confirmAction } from '../components/ModalAlert';
+import { confirmAction, showDialog } from '../components/ModalAlert';
 import { useI18n, SUPPORTED_LANGUAGES, LanguageCode } from '../i18n';
-import { XboxAccount, DeviceAuthResponse, Server } from '../types';
+import { XboxAccount, DeviceAuthResponse, Server, AppUpdateInfo, DiagnosticReport } from '../types';
 import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 
 interface AppSettings {
@@ -99,16 +102,78 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateResult, setUpdateResult] = useState<any>(null);
   const [updateStatusText, setUpdateStatusText] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [appUpdating, setAppUpdating] = useState(false);
+  const [appUpdateProgress, setAppUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
+  const [diagReport, setDiagReport] = useState<DiagnosticReport | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagFixingCode, setDiagFixingCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    Api.getAppVersion().then(v => { if (v) setAppVersion(v); }).catch(() => {});
+    if (window.runtime?.EventsOn) {
+      const off = window.runtime.EventsOn('app_update_progress', (data: any) => {
+        setAppUpdateProgress({ percent: Number(data?.percent || 0), status: String(data?.status || '') });
+      });
+      return () => { if (typeof off === 'function') off(); };
+    }
+  }, []);
+
+  const handleRunDiagnostics = async () => {
+    setDiagLoading(true);
+    try {
+      const rep = await Api.runDiagnostics(activeServer?.id || localStorage.getItem('llsm_active_server_id') || '');
+      setDiagReport(rep);
+    } catch (err: any) {
+      showDialog({ title: 'Diagnostics Failed', message: err?.message || String(err), type: 'error' });
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
+  const handleAutoFixCheck = async (code: string) => {
+    setDiagFixingCode(code);
+    try {
+      const sid = activeServer?.id || localStorage.getItem('llsm_active_server_id') || '';
+      const msg = await Api.autoFixDiagnosticIssue(sid, code);
+      showDialog({ title: 'Auto-Fix Complete', message: msg || `${code} resolved.`, type: 'success' });
+      await handleRunDiagnostics();
+    } catch (err: any) {
+      showDialog({ title: 'Auto-Fix Failed', message: err?.message || String(err), type: 'error' });
+    } finally {
+      setDiagFixingCode(null);
+    }
+  };
+
+  const handleApplyAppUpdate = async () => {
+    setAppUpdating(true);
+    setAppUpdateProgress({ percent: 1, status: 'Starting update...' });
+    try {
+      await Api.applyAppUpdate();
+      setAppUpdateProgress({ percent: 100, status: 'Restarting into new version...' });
+    } catch (err: any) {
+      showDialog({ title: 'App Update Failed', message: err?.message || String(err), type: 'error' });
+      setAppUpdating(false);
+      setAppUpdateProgress(null);
+    }
+  };
 
   const handleCheckUpdatesNow = async () => {
     setIsCheckingUpdates(true);
     setUpdateStatusText(t('checking', 'Checking for updates...'));
     try {
-      const activeServerId = localStorage.getItem('llsm_active_server_id') || '';
-      const rep = await Api.checkForUpdates(activeServerId);
+      const activeServerId = activeServer?.id || localStorage.getItem('llsm_active_server_id') || '';
+      const [rep, appUp] = await Promise.all([
+        Api.checkForUpdates(activeServerId),
+        Api.checkAppUpdate(),
+      ]);
       setUpdateResult(rep);
+      setAppUpdate(appUp || rep?.appUpdate || null);
       if (rep && rep.hasUpdates) {
         setUpdateStatusText(`${rep.totalUpdatesCount} ${t('updatesAvailable', 'Updates Available')}`);
+      } else if (appUp?.hasUpdate) {
+        setUpdateStatusText(`App update v${appUp.latestVersion} available`);
       } else {
         setUpdateStatusText(t('allUpdated', 'All components are up to date'));
       }
@@ -330,9 +395,11 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
     applyThemeMode(mode);
   };
 
-  const handleSelectGuiScale = (scale: GuiScale) => {
-    updateSetting('guiScale', scale);
-    applyGuiScale(scale);
+  const handleSelectGuiScale = (scale: GuiScale | number) => {
+    const num = parseGuiScaleNumber(scale);
+    const val = `${num}%`;
+    updateSetting('guiScale', val);
+    applyGuiScale(num);
   };
 
   const handleSave = async () => {
@@ -360,6 +427,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
       await Api.saveAppSettings(json);
       applyAccentColor('emerald');
       applyThemeMode('light');
+      applyGuiScale('100%');
       setDirty(false);
       showToast(t('saved', 'Saved'));
     }
@@ -368,12 +436,8 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
   const handleEnableLoopback = async () => {
     setLoopbackLoading(true);
     try {
-      if ((window as any).go?.backend?.App?.EnableWindowsLoopbackExemption) {
-        const msg = await (window as any).go.backend.App.EnableWindowsLoopbackExemption();
-        showToast(msg || t('success', 'Success'));
-      } else {
-        showToast(t('success', 'Success'));
-      }
+      const msg = await Api.enableLoopbackExemption();
+      showToast(msg || t('success', 'Success'));
     } catch (err: any) {
       alert("Failed to register loopback exemption: " + err.message);
     } finally {
@@ -457,9 +521,9 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
       <div key={activeTab} className="animate-tab-enter">
         {/* ================= TAB 1: APPEARANCE & CUSTOMIZATION ================= */}
         {activeTab === 'appearance' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 stagger-settle">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 stagger-settle">
             {/* Display Language Selection */}
-            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-4 lg:col-span-2 relative z-20">
+            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-4 xl:col-span-2 relative z-20 min-w-0">
               <div className="flex items-center justify-between pb-3 border-b border-dark-750">
                 <div className="flex items-center gap-2.5">
                   <Globe size={18} className="text-brand-500" />
@@ -507,7 +571,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
             </div>
 
             {/* Theme Mode */}
-            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 lg:col-span-2">
+            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 xl:col-span-2 min-w-0">
               <div className="flex items-center justify-between pb-3 border-b border-dark-750">
                 <div className="flex items-center gap-2">
                   <Sparkles size={18} className="text-brand-500" />
@@ -577,7 +641,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
             </div>
 
             {/* Color Palettes */}
-            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5">
+            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 min-w-0 overflow-hidden">
               <div className="flex items-center gap-2 pb-3 border-b border-dark-750">
                 <Palette size={18} className="text-brand-500" />
                 <div>
@@ -613,7 +677,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
 
               {/* Custom Hex Color Option */}
               <div className="pt-2 border-t border-dark-750">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span 
                       className="w-5 h-5 rounded-full shrink-0 shadow-sm border border-dark-700"
@@ -643,7 +707,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
             </div>
 
             {/* Terminal & UX */}
-            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5">
+            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 min-w-0 overflow-hidden">
               <div className="flex items-center gap-2 pb-3 border-b border-dark-750">
                 <Terminal size={18} className="text-amber-400" />
                 <div>
@@ -655,7 +719,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
               </div>
 
               <div className="space-y-4 text-xs">
-                <div className="flex items-center justify-between py-2">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                   <div>
                     <div className="font-semibold text-slate-200">{t('settings.consoleBufferCapacity', 'Console Log Buffer Capacity')}</div>
                     <div className="text-slate-400 text-[11px]">{t('settings.consoleBufferCapacityDesc', 'Maximum lines retained in active interactive console memory')}</div>
@@ -688,7 +752,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
             </div>
 
             {/* GUI Size Scale Option */}
-            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 lg:col-span-2 shadow-sm">
+            <div className="bg-dark-850 rounded-2xl border border-dark-750 p-6 space-y-5 xl:col-span-2 shadow-sm min-w-0">
               <div className="flex items-center justify-between pb-3 border-b border-dark-750">
                 <div className="flex items-center gap-2">
                   <Sliders size={18} className="text-brand-500" />
@@ -706,39 +770,67 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
                 </span>
               </div>
 
-              {/* Scale Presets */}
+              {/* Scale Presets + Smooth Continuous Slider */}
               <div className="space-y-4">
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
-                  {(['75%', '85%', '90%', '100%', '110%', '125%'] as GuiScale[]).map((scale) => (
+                  {(['75%', '85%', '90%', '100%', '115%', '135%'] as GuiScale[]).map((scale) => (
                     <button
                       key={scale}
                       type="button"
                       onClick={() => handleSelectGuiScale(scale)}
                       className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border cursor-pointer active:scale-95 ${
-                        settings.guiScale === scale
+                        parseGuiScaleNumber(settings.guiScale) === parseGuiScaleNumber(scale)
                           ? 'bg-brand-500 text-slate-950 border-brand-500 shadow-md shadow-brand-500/20'
                           : 'bg-dark-900 border-dark-700 text-slate-300 hover:border-brand-500/50 hover:bg-dark-800'
                       }`}
+                      title={scale === '100%' ? 'Default (100%)' : scale}
                     >
-                      {scale === '100%' ? `${scale} (Default)` : scale}
+                      {scale}
                     </button>
                   ))}
                 </div>
 
-                {/* Range Slider */}
-                <div className="flex items-center gap-4 pt-2">
+                {/* Smooth Range Slider (any value 75% - 150%, step 0.5%) + Numeric Input */}
+                <div className="flex flex-wrap items-center gap-3 pt-2">
                   <span className="text-[11px] font-mono text-slate-400">75%</span>
                   <input
                     type="range"
                     min="75"
                     max="150"
-                    step="5"
-                    value={parseInt(settings.guiScale || '100')}
-                    onChange={(e) => handleSelectGuiScale(`${e.target.value}%` as GuiScale)}
-                    className="custom-slider flex-1 cursor-pointer"
+                    step="0.5"
+                    value={parseGuiScaleNumber(settings.guiScale)}
+                    onChange={(e) => handleSelectGuiScale(Number(e.target.value))}
+                    className="custom-slider flex-1 min-w-[160px] cursor-pointer"
+                    aria-label="GUI size scale percentage"
                   />
                   <span className="text-[11px] font-mono text-slate-400">150%</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={75}
+                      max={150}
+                      step={0.5}
+                      value={parseGuiScaleNumber(settings.guiScale)}
+                      onChange={(e) => {
+                        const raw = parseFloat(e.target.value);
+                        if (!Number.isNaN(raw)) handleSelectGuiScale(raw);
+                      }}
+                      className="w-20 bg-dark-900 border border-dark-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-200 text-center focus:outline-none focus:border-brand-500"
+                      aria-label="Exact GUI scale percentage"
+                    />
+                    <span className="text-xs font-mono text-slate-400">%</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectGuiScale(100)}
+                      className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 text-[11px] text-slate-300 border border-dark-700 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
                 </div>
+                <p className="text-[11px] text-slate-500">
+                  Tip: Drag any window border or corner to resize the window freely, or dial any exact scale between 75% and 150%.
+                </p>
               </div>
             </div>
           </div>
@@ -986,7 +1078,7 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
                         {t('checkUpdatesTitle', 'Check for Updates')}
                       </h2>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-brand-500/20 text-brand-400 border border-brand-500/35">
-                        v2.0.0
+                        v{appVersion}
                       </span>
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
@@ -1021,12 +1113,12 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
               {/* Status Banner */}
               {updateStatusText && (
                 <div className={`p-4 rounded-xl border flex items-center justify-between gap-3 animate-in fade-in duration-200 ${
-                  updateResult?.hasUpdates 
+                  updateResult?.hasUpdates || appUpdate?.hasUpdate
                     ? 'bg-amber-500/10 border-amber-500/30 text-amber-300' 
                     : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                 }`}>
                   <div className="flex items-center gap-2.5">
-                    {updateResult?.hasUpdates ? (
+                    {updateResult?.hasUpdates || appUpdate?.hasUpdate ? (
                       <ArrowUpCircle size={18} className="text-amber-400 shrink-0" />
                     ) : (
                       <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
@@ -1043,6 +1135,52 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
                   )}
                 </div>
               )}
+
+              {/* In-App Automatic Self-Update Card */}
+              <div className="p-4 rounded-xl bg-dark-900 border border-dark-750 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-100 flex items-center gap-2">
+                      <span>Application Self-Update</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-slate-300 border border-white/[0.08]">
+                        Current: v{appVersion}
+                      </span>
+                      {appUpdate?.hasUpdate && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                          New: v{appUpdate.latestVersion}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Updates directly from GitHub standalone binary, verifies SHA-256, replaces in place, and restarts automatically with no setup wizard.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplyAppUpdate}
+                    disabled={appUpdating || !appUpdate?.hasUpdate}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+                  >
+                    <Download size={14} />
+                    <span>{appUpdating ? 'Updating & Restarting...' : appUpdate?.hasUpdate ? `Update to v${appUpdate.latestVersion}` : 'Up to Date'}</span>
+                  </button>
+                </div>
+
+                {appUpdateProgress && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-300">
+                      <span>{appUpdateProgress.status}</span>
+                      <span className="font-mono font-bold text-brand-400">{Math.round(appUpdateProgress.percent)}%</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-dark-800 overflow-hidden">
+                      <div
+                        className="h-full bg-brand-500 transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(2, appUpdateProgress.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1252,6 +1390,83 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
                   <Wifi size={14} /> {loopbackLoading ? t('loading', 'Loading...') : t('enableLoopback', 'Enable Loopback Exemption')}
                 </button>
               </div>
+
+              {/* System Diagnostics & Auto-Fix (LeviLauncher-style) */}
+              <div className="pt-4 border-t border-dark-750/70 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Activity size={16} className="text-cyan-400" />
+                    <div>
+                      <div className="font-bold text-slate-100">System Diagnostics & Auto-Fix</div>
+                      <div className="text-[11px] text-slate-400">
+                        Checks VC++ runtime, LIP version, disk space, paths, port availability, loopback, and network reachability.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRunDiagnostics}
+                    disabled={diagLoading}
+                    className="px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+                  >
+                    <RotateCw size={13} className={diagLoading ? 'animate-spin' : ''} />
+                    <span>{diagLoading ? 'Scanning...' : 'Run Diagnostics'}</span>
+                  </button>
+                </div>
+
+                {diagReport && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                      <span>{diagReport.checks.length} checks run</span>
+                      <span className={diagReport.failCount > 0 ? 'text-rose-400 font-bold' : 'text-emerald-400'}>
+                        {diagReport.failCount} failed
+                      </span>
+                      <span className={diagReport.warnCount > 0 ? 'text-amber-400 font-bold' : 'text-slate-400'}>
+                        {diagReport.warnCount} warnings
+                      </span>
+                      <span className="ml-auto font-mono text-[10px]">Admin: {diagReport.isAdmin ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {diagReport.checks.map((chk) => (
+                        <div
+                          key={chk.code}
+                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2 ${
+                            chk.status === 'fail'
+                              ? 'bg-rose-500/5 border-rose-500/30'
+                              : chk.status === 'warn'
+                                ? 'bg-amber-500/5 border-amber-500/30'
+                                : chk.status === 'ok'
+                                  ? 'bg-emerald-500/5 border-emerald-500/20'
+                                  : 'bg-dark-900 border-dark-750'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-xs text-slate-100">{chk.title}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-dark-900 border border-white/[0.08] font-mono text-[9px] text-slate-300 shrink-0">
+                                {chk.code}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-300 mt-1">{chk.message}</p>
+                            {chk.detail && <p className="text-[10px] text-slate-500 font-mono mt-0.5 break-all">{chk.detail}</p>}
+                          </div>
+                          {chk.autoFixable && (chk.status === 'fail' || chk.status === 'warn') && (
+                            <button
+                              type="button"
+                              onClick={() => handleAutoFixCheck(chk.code)}
+                              disabled={diagFixingCode === chk.code}
+                              className="self-start px-2.5 py-1 rounded-lg bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Wrench size={11} className={diagFixingCode === chk.code ? 'animate-spin' : ''} />
+                              <span>{diagFixingCode === chk.code ? 'Fixing...' : (chk.fixLabel || 'Auto-Fix')}</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1272,36 +1487,34 @@ export const Settings: React.FC<SettingsProps> = ({ onOpenUpdates, activeServer,
             </div>
 
             <div className="space-y-4 text-xs">
-              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 space-y-2">
-                <div className="font-bold text-rose-200 flex items-center gap-1.5">
-                  <AlertTriangle size={16} /> {t('resetAllSettings', 'Reset All Settings')}
+              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2">
+                <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                  <Trash2 size={16} /> Clear Downloaded Cache Only
                 </div>
                 <p className="text-slate-300 text-[11px] leading-relaxed">
-                  {t('resetAllSettingsDesc', 'Restore all application configuration to factory defaults.')}
+                  Safely deletes cached downloads and temporary files only. Your servers, worlds, backups, and saved settings are NOT deleted.
                 </p>
                 <div className="pt-2">
                   <button
                     type="button"
                     onClick={async () => {
                       const confirmed = await confirmAction({
-                        title: t('resetAllSettings', 'Reset All Settings'),
-                        message: t('resetAllSettingsDesc', 'Restore all application configuration to factory defaults.'),
-                        confirmText: t('confirm', 'Confirm'),
+                        title: 'Clear Cache & Temp Files?',
+                        message: 'This clears cached downloads and temporary files only. Your servers, worlds, and backups remain completely untouched.',
+                        confirmText: t('clearCache', 'Clear Cache'),
                         cancelText: t('cancel', 'Cancel'),
-                        isDestructive: true,
+                        isDestructive: false,
                       });
                       if (confirmed) {
                         try {
-                          await Api.purgeDownloadedCache();
-                          localStorage.clear();
-                          alert(t('saved', 'Saved'));
-                          window.location.reload();
+                          await Api.clearCacheOnly();
+                          showToast('Cache cleared safely (servers & worlds untouched).');
                         } catch (err: any) {
                           alert(t('error', 'Error') + ": " + err.message);
                         }
                       }
                     }}
-                    className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-all shadow-lg shadow-rose-900/40 flex items-center gap-2 active:scale-95 cursor-pointer"
+                    className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition-all shadow-lg flex items-center gap-2 active:scale-95 cursor-pointer"
                   >
                     <Trash2 size={14} /> {t('clearCache', 'Clear Cache')}
                   </button>

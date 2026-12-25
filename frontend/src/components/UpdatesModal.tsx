@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Sparkles, 
   RotateCw, 
@@ -36,8 +36,32 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [appUpdating, setAppUpdating] = useState(false);
+  const [appUpdateProgress, setAppUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
+
+  useEffect(() => {
+    if (window.runtime?.EventsOn) {
+      const off = window.runtime.EventsOn('app_update_progress', (data: any) => {
+        setAppUpdateProgress({ percent: Number(data?.percent || 0), status: String(data?.status || '') });
+      });
+      return () => { if (typeof off === 'function') off(); };
+    }
+  }, []);
 
   if (!isOpen) return null;
+
+  const handleApplyAppUpdate = async () => {
+    setAppUpdating(true);
+    setAppUpdateProgress({ percent: 1, status: 'Starting update...' });
+    try {
+      await Api.applyAppUpdate();
+      setAppUpdateProgress({ percent: 100, status: 'Restarting into new version...' });
+    } catch (err: any) {
+      showDialog({ title: 'App Update Failed', message: err?.message || String(err), type: 'error' });
+      setAppUpdating(false);
+      setAppUpdateProgress(null);
+    }
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -206,6 +230,44 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({
               <span>
                 {t('allUpToDateDesc', 'All components, loader, and mods are running on the latest verified versions.')}
               </span>
+            </div>
+          )}
+
+          {/* Section 0: Application Self-Update */}
+          {report?.appUpdate?.hasUpdate && (
+            <div className="p-3.5 rounded-xl bg-brand-500/10 border border-brand-500/35 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-xs text-slate-100">LeviLamina Server Manager</span>
+                    <span className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      v{report.appUpdate.currentVersion} → v{report.appUpdate.latestVersion}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Downloads standalone executable, checks SHA-256, and restarts automatically (no setup wizard).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyAppUpdate}
+                  disabled={appUpdating}
+                  className="px-3 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs shrink-0 disabled:opacity-50"
+                >
+                  {appUpdating ? 'Updating...' : 'Update & Restart'}
+                </button>
+              </div>
+              {appUpdateProgress && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] text-slate-300">
+                    <span>{appUpdateProgress.status}</span>
+                    <span className="font-mono">{Math.round(appUpdateProgress.percent)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-dark-800 overflow-hidden">
+                    <div className="h-full bg-brand-500 transition-all duration-200" style={{ width: `${Math.min(100, Math.max(2, appUpdateProgress.percent))}%` }} />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
