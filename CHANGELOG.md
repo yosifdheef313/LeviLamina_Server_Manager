@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **Installer Hover Timer Cleanup**: Ensured `WelcomeBrowseBtn` hover logic runs strictly inside `pg.WelcomeTimer` and cleaned up stray blocks across other installer/uninstaller timers.
+- **Installer Blank Window Fix**: Replaced post-creation `GetWindowLong`/`SetWindowLong`/`SWP_FRAMECHANGED` edit-border stripping with direct borderless `nsDialogs::CreateControl "EDIT"`, added `WS_CLIPCHILDREN` (`0x92000000`) to `$HWNDPARENT` so the `#F0F0F0` parent background never paints over child pages, and explicitly called `ShowWindow` + `RedrawWindow` before `nsDialogs::Show`.
 - **TPS/MSPT Reporting Accuracy**: Fixed a bug in TPS reporting where the Dashboard showed fake `20.0 (Nominal)` / `Nominal (< 50 ms)` fallbacks when unmeasured, `TPS = 20.0` fabricated `MSPT = 50.0 ms`, values up to `25.0` weren't clamped to `20.0`, loose regexes could match player chat, and `en`/`ar` tooltips incorrectly attributed TPS to UDP RakNet ping. TPS and MSPT are now tracked and expired independently with tightened regexes and honest `Not reported` display.
 
 ## [1.2.1] - 2026-12-25

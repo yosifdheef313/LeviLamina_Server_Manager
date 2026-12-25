@@ -187,7 +187,7 @@ UninstPage custom  un.FinishPage
 # ─── Window helpers ───────────────────────────────────────────────────────────
 
 !macro MakeCustomWindow
-    System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -16, i 0x90000000)'
+    System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -16, i 0x92000000)' ; WS_POPUP|WS_VISIBLE|WS_CLIPCHILDREN
     System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -20, i 0x00000000)'
     System::Call 'user32::GetSystemMetrics(i 0) i.r1'
     System::Call 'user32::GetSystemMetrics(i 1) i.r2'
@@ -203,7 +203,7 @@ UninstPage custom  un.FinishPage
 !macroend
 
 !macro SetupPageCustom DIALOG_HWND
-    System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -16, i 0x90000000)'
+    System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -16, i 0x92000000)' ; WS_POPUP|WS_VISIBLE|WS_CLIPCHILDREN
     System::Call 'user32::SetWindowLong(i $HWNDPARENT, i -20, i 0x00000000)'
     System::Call 'user32::GetSystemMetrics(i 0) i.r1'
     System::Call 'user32::GetSystemMetrics(i 1) i.r2'
@@ -223,6 +223,7 @@ UninstPage custom  un.FinishPage
         ${EndIf}
         System::Call 'user32::FindWindowEx(i $HWNDPARENT, i $1, i 0, i 0) i.r1'
     ${EndWhile}
+    ShowWindow ${DIALOG_HWND} 5
     SetCtlColors ${DIALOG_HWND} "0F172A" "FFFFFF"
 !macroend
 
@@ -257,17 +258,13 @@ UninstPage custom  un.FinishPage
     SendMessage ${HWND} 0x0030 ${FONT_HANDLE} 1
 !macroend
 
-# Strip classic Win32 borders from an EDIT control so it sits seamlessly inside our rounded BMP input frame
-!macro MakeBorderlessEdit HWND
-    System::Call 'user32::GetWindowLong(i ${HWND}, i -16) i.r8'
-    IntOp $8 $8 & 0xFF7FFFFF ; clear WS_BORDER
-    System::Call 'user32::SetWindowLong(i ${HWND}, i -16, i r8)'
-    System::Call 'user32::GetWindowLong(i ${HWND}, i -20) i.r8'
-    IntOp $8 $8 & 0xFFFFFDFF ; clear WS_EX_CLIENTEDGE
-    System::Call 'user32::SetWindowLong(i ${HWND}, i -20, i r8)'
-    System::Call 'user32::SetWindowPos(i ${HWND}, i 0, i 0, i 0, i 0, i 0, i 0x0027)'
-    SetCtlColors ${HWND} "0F172A" "FFFFFF"
-    !insertmacro SetFont ${HWND} $fnt.Subtitle
+# Create a flat, borderless EDIT control directly (no WS_BORDER / WS_EX_CLIENTEDGE,
+# avoiding post-creation GetWindowLong/SetWindowLong/SWP_FRAMECHANGED calls on the child HWND).
+!macro CreateBorderlessEdit X Y W H TEXT OUT_HWND
+    nsDialogs::CreateControl "EDIT" 0x54010080 0 ${X} ${Y} ${W} ${H} "${TEXT}"
+    Pop ${OUT_HWND}
+    SetCtlColors ${OUT_HWND} "0F172A" "FFFFFF"
+    !insertmacro SetFont ${OUT_HWND} $fnt.Subtitle
 !macroend
 
 # ─── .onInit ──────────────────────────────────────────────────────────────────
@@ -444,9 +441,7 @@ Function pg.Welcome
     ${NSD_OnClick} $page.BgBmp pg.OnDragWindow
 
     # ── Install Location input box (borderless inside rounded card at x=88, y=292, w=380, h=34) ──
-    ${NSD_CreateText} 100 300 358 19 "$INSTDIR"
-    Pop $page.WelcomeDirField
-    !insertmacro MakeBorderlessEdit $page.WelcomeDirField
+    !insertmacro CreateBorderlessEdit 100 300 358 19 "$INSTDIR" $page.WelcomeDirField
     System::Call 'user32::SetWindowPos(i $page.WelcomeDirField, i 0, i 100, i 300, i 358, i 19, i 0x14)'
 
     # ── Browse button matching theme (110x32 at x=477, y=293) ──
@@ -519,6 +514,8 @@ Function pg.Welcome
 
     ${NSD_CreateTimer} pg.WelcomeTimer 40
 
+    ShowWindow $page.Dialog 5
+    System::Call 'user32::RedrawWindow(i $HWNDPARENT, i 0, i 0, i 0x0185)'
     nsDialogs::Show
     ${NSD_KillTimer} pg.WelcomeTimer
     ${NSD_FreeImage} $page.BgRef
@@ -851,9 +848,7 @@ Function pg.Directory
     System::Call 'user32::SetWindowPos(i $page.BgBmp, i 0, i 0, i 0, i ${WIN_W}, i ${WIN_H}, i 0x14)'
     ${NSD_OnClick} $page.BgBmp pg.OnDragWindow
 
-    ${NSD_CreateText} 95 197 360 19 "$INSTDIR"
-    Pop $page.DirField
-    !insertmacro MakeBorderlessEdit $page.DirField
+    !insertmacro CreateBorderlessEdit 95 197 360 19 "$INSTDIR" $page.DirField
     System::Call 'user32::SetWindowPos(i $page.DirField, i 0, i 95, i 197, i 360, i 19, i 0x14)'
 
     ${NSD_CreateBitmap} 475 190 110 32 ""
@@ -912,6 +907,8 @@ Function pg.Directory
 
     ${NSD_CreateTimer} pg.DirectoryTimer 40
 
+    ShowWindow $page.Dialog 5
+    System::Call 'user32::RedrawWindow(i $HWNDPARENT, i 0, i 0, i 0x0185)'
     nsDialogs::Show
     ${NSD_KillTimer} pg.DirectoryTimer
     ${NSD_FreeImage} $page.BgRef
