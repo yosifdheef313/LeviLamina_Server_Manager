@@ -354,7 +354,7 @@ func (m *PlayitManager) downloadVerified(ctx context.Context, asset ghAsset, des
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -423,7 +423,7 @@ func (m *PlayitManager) EnsureInstalled(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	req.Header.Set("Accept", "application/vnd.github+json")
 
 	resp, err := m.httpClient.Do(req)
@@ -927,7 +927,7 @@ func (m *PlayitManager) postPlayitAPIAuth(ctx context.Context, apiBase, path, se
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	if strings.TrimSpace(secret) != "" {
 		req.Header.Set("Authorization", "Agent-Key "+strings.TrimSpace(secret))
 	}
@@ -1871,7 +1871,7 @@ func FetchPublicIP(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

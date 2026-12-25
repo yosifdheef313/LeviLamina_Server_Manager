@@ -309,7 +309,7 @@ func (c *BedrinthClient) GetPackageVersions(tooth string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -428,7 +428,7 @@ func (c *BedrinthClient) fetchFromNetwork() ([]models.BedrinthPackage, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0 (Windows NT 10.0; Win64; x64)")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0 (Windows NT 10.0; Win64; x64)")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)

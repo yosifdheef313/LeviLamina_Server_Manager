@@ -29,7 +29,7 @@ import (
 
 const (
 	// CurrentVersion must stay in sync with frontend/package.json and project.nsi.
-	CurrentVersion = "1.3.0"
+	CurrentVersion = "1.4.0"
 	RepoOwner      = "yosifdheef313"
 	RepoName       = "LeviLamina_Server_Manager"
 

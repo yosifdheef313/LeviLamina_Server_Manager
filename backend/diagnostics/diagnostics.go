@@ -73,7 +73,7 @@ func probeEndpoint(ctx context.Context, rawURL string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	client := &http.Client{Timeout: 4 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -742,7 +742,7 @@ export const Api = {
     if (getBackend()?.GetAppVersion) {
       return await getBackend().GetAppVersion();
     }
-    return '1.3.0';
+    return '1.4.0';
   },
 
   async checkAppUpdate(): Promise<AppUpdateInfo | null> {

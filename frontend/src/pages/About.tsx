@@ -25,7 +25,7 @@ interface AboutProps {
 
 export const About: React.FC<AboutProps> = ({ onNavigatePage }) => {
   const { t } = useI18n();
-  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [appVersion, setAppVersion] = useState("1.4.0");
 
   useEffect(() => {
     Api.getAppVersion().then((v) => { if (v) setAppVersion(v); }).catch(() => {});

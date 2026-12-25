@@ -225,7 +225,7 @@ func (c *LipClient) fetchLatestRelease(ctx context.Context, force bool) (*lipRel
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	req.Header.Set("Accept", "application/vnd.github+json")
 
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -402,7 +402,7 @@ func (c *LipClient) downloadAndInstallRelease(ctx context.Context, rel *lipRelea
 			lastErr = err
 			continue
 		}
-		req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+		req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 
 		resp, err := client.Do(req)
 		if err != nil {

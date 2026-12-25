@@ -30,7 +30,7 @@ func resolveLatestBDSDownloadURL(ctx context.Context) (url string, version strin
 	if err != nil {
 		return "", ""
 	}
-	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 	client := &http.Client{Timeout: 12 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -208,7 +208,7 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 				if err != nil {
 					continue
 				}
-				req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+				req.Header.Set("User-Agent", "LeviLaminaServerManager/1.4.0")
 
 				resp, err := client.Do(req)
 				if err == nil && resp.StatusCode == http.StatusOK {

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+### Added
+
+- **Playit.gg Auto-Setup & Reliability**: One-time browser claim link auto-open, automatic Bedrock UDP tunnel provisioning (`POST /agents/rundata` + `POST /tunnels/create` targeting `127.0.0.1:<server.port>`, with graceful fallback on unverified accounts or restricted API scopes), automatic `playitd` reconnect with exponential backoff (up to 5 retries, cancelled cleanly on Stop/fatal auth error), live UDP port readiness probing, a 4-step live setup checklist, **Retry Auto-Setup** and **Reconnect** controls, and a one-click **Copy Invite for Friends** button.
+- **Smart Network Profile & Live Relay Diagnostics**: Detects the active OS network profile (`Public` / `Private` / `Domain` + adapter on Windows; `ufw` / `firewalld` on Linux), adds a live end-to-end RakNet UDP relay probe (**Run Smart Check**) reporting reachability, RTT, and BDS version, and displays actionable diagnostics with **Fix Firewall** and **Re-check** controls.
+
+### Fixed
+
+- **Windows Public Profile Firewall Auto-Fix**: Preflight firewall rules now cover `private,domain,public` when the host's active network profile is `Public` (instead of `private,domain` only).
+- **Playit.gg `nethernet-with-signaling` Allocated Port Display**: Enriches tunnels from `POST /agents/rundata` so `nethernet-with-signaling` always displays its real allocated external port instead of falling back to `19132`.
+- **Matched BDS + LeviLamina Setup & Modern Transport Handling**: Runs `lip setup --loader levilamina --accept-eula -y` first so BDS and LeviLamina versions always match (fixing the `1.21.60` vs `26.60.14` mismatch), replaces broken `minecraft.net` HTML scraping with Mojang's official JSON download API (`serverBedrockWindows`), uses versioned `bds-<version>.zip` caches instead of unversioned `bds-cache.zip`, prefers `server-release` over `server-debug`, and preserves `transport=nethernet` on BDS `1.26.51+`.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added
@@ -21,8 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Installer Blank Window Fix**: Replaced post-creation `GetWindowLong`/`SetWindowLong`/`SWP_FRAMECHANGED` edit-border stripping with direct borderless `nsDialogs::CreateControl "EDIT"`, added `WS_CLIPCHILDREN` (`0x92000000`) to `$HWNDPARENT` so the `#F0F0F0` parent background never paints over child pages, and explicitly called `ShowWindow` + `RedrawWindow` before `nsDialogs::Show`.
 - **TPS/MSPT Reporting Accuracy**: Fixed a bug in TPS reporting where the Dashboard showed fake `20.0 (Nominal)` / `Nominal (< 50 ms)` fallbacks when unmeasured, `TPS = 20.0` fabricated `MSPT = 50.0 ms`, values up to `25.0` weren't clamped to `20.0`, loose regexes could match player chat, and `en`/`ar` tooltips incorrectly attributed TPS to UDP RakNet ping. TPS and MSPT are now tracked and expired independently with tightened regexes and honest `Not reported` display.
 - **Playit.gg Tunnel Join Fix**: Replaced `playit.exe claim exchange` (which created a `self-managed` agent) with Playit's `/claim/setup` (`agent_type: "assignable"`) + `/claim/exchange` API so dashboard tunnels assign properly; waited for `playitd` to confirm `set_secret`; surfaced `account_status`, `pending_tunnels`, daemon `log`/`stderr` errors, and local destination port mismatches; and split the Bedrock tunnel display into separate **Server Address** and **Port** copy boxes (since Bedrock requires them separately).
-- **Playit.gg Auto-Setup & Reliability**: Added one-time claim link auto-open via the system browser, automatic Bedrock UDP tunnel provisioning (`POST /agents/rundata` + `POST /tunnels/create` targeting `127.0.0.1:<server.port>`, with graceful fallback on unverified accounts or restricted API scopes), automatic `playitd` reconnect with exponential backoff (up to 5 retries, cancelled cleanly on Stop/fatal auth error), live UDP port readiness probing, a 4-step live setup checklist, **Retry Auto-Setup** and **Reconnect** controls, and a one-click **Copy Invite for Friends** button.
-- **Smart Network Profile, Tunnel Port & Matched BDS/LeviLamina Fix**: Added active OS network profile detection (`Public`/`Private`/`Domain` on Windows, `ufw`/`firewalld` on Linux) so preflight firewall rules cover the active `Public` profile automatically; preserved `transport=nethernet` on BDS `1.26.51+`; enriched Playit tunnels from `POST /agents/rundata` so `nethernet-with-signaling` always displays its real allocated port (never falling back to `19132`); added a live end-to-end RakNet relay probe (`Run Smart Check`) with measured RTT and BDS version; and fixed `setup.go` to prefer `lip setup --loader levilamina --accept-eula -y` (matched BDS + LeviLamina), query Mojang's official JSON download API instead of broken `minecraft.net` HTML scraping, use versioned `bds-<version>.zip` caches, and prefer `server-release` over `server-debug`.
 
 ## [1.2.1] - 2026-12-25
 
@@ -97,7 +108,8 @@ The first public release of LeviLamina Server Manager!
 - Windows Job Object integration to keep child server processes tied to the manager and prevent orphaned background tasks.
 - Multilingual support including English and Arabic.
 
-[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.1...v1.2.0
