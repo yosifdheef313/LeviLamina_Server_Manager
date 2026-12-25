@@ -595,7 +595,7 @@ export const en: Record<string, string> = {
   profiled: "PROFILED",
   nominal: "NOMINAL",
   tpsTargetDesc:
-    "Target: 20.0 TPS. Monitored via Bedrock UDP RakNet query loop and process scheduling telemetry.",
+    "Target: 20.0 TPS. Reported directly by server console telemetry or profiler plugins.",
   msptTargetDesc:
     "Target: < 50.0 ms. Monitored via BDS lag logs & LeviOptimize internal tick hooks.",
   hideDetails: "Hide Details",
@@ -807,10 +807,11 @@ export const en: Record<string, string> = {
     "Console output will stream here in real-time when BDS launches.",
   "dashboard.engineDiagnostics": "BDS Engine Diagnostics",
   "dashboard.tps": "Ticks Per Second (TPS)",
-  "dashboard.nominal": "20.0 (Nominal)",
+  "dashboard.notReported": "Not reported",
+  "dashboard.nominal": "Not reported",
   "dashboard.waitingForBds": "Waiting for BDS",
   "dashboard.mspt": "Tick Duration (MSPT)",
-  "dashboard.nominalMspt": "Nominal (< 50 ms)",
+  "dashboard.nominalMspt": "Not reported",
   "dashboard.pid": "Process PID",
   "dashboard.none": "None",
   "dashboard.autoRestartGuard": "Auto-Restart Guard",

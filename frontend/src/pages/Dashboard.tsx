@@ -668,7 +668,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     ? metrics.tps >= 19 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     : 'bg-white/[0.04] text-slate-500 border-white/[0.06]'
                 }`}>
-                  {metrics.tps !== null ? `${metrics.tps.toFixed(1)} / 20.0` : (metrics.status === 'ONLINE' ? t('dashboard.nominal', '20.0 (Nominal)') : t('dashboard.waitingForBds', 'Waiting for BDS'))}
+                  {metrics.tps !== null ? `${metrics.tps.toFixed(1)} / 20.0` : (metrics.status === 'ONLINE' ? t('dashboard.notReported', 'Not reported') : t('dashboard.waitingForBds', 'Waiting for BDS'))}
                 </span>
               </div>
 
@@ -679,7 +679,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     ? metrics.mspt <= 50 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                     : 'bg-white/[0.04] text-slate-500 border-white/[0.06]'
                 }`}>
-                  {metrics.mspt !== null ? `${metrics.mspt.toFixed(1)} ms` : (metrics.status === 'ONLINE' ? t('dashboard.nominalMspt', 'Nominal (< 50 ms)') : t('dashboard.waitingForBds', 'Waiting for BDS'))}
+                  {metrics.mspt !== null ? `${metrics.mspt.toFixed(1)} ms` : (metrics.status === 'ONLINE' ? t('dashboard.notReported', 'Not reported') : t('dashboard.waitingForBds', 'Waiting for BDS'))}
                 </span>
               </div>
 

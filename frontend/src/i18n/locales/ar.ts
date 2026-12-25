@@ -586,7 +586,7 @@ export const ar: Record<string, string> = {
   profiled: "مفحوص",
   nominal: "طبيعي",
   tpsTargetDesc:
-    "الهدف: 20.0 TPS. تتم المراقبة عبر حلقة استعلام Bedrock UDP RakNet وتوقيت الجدولة.",
+    "الهدف: 20.0 TPS. يتم رصده مباشرة من سجلات الكونسول أو إضافات قياس الأداء.",
   msptTargetDesc:
     "الهدف: < 50.0 ms. تتم المراقبة عبر سجلات تأخير BDS وخطافات LeviOptimize.",
   hideDetails: "إخفاء التفاصيل",
@@ -796,10 +796,11 @@ export const ar: Record<string, string> = {
     "سيتم بث مخرجات الكونسول هنا في الوقت الفعلي فور إطلاق BDS.",
   "dashboard.engineDiagnostics": "تشخيصات محرك BDS",
   "dashboard.tps": "النبضات في الثانية (TPS)",
-  "dashboard.nominal": "20.0 (مثالي)",
+  "dashboard.notReported": "غير مُبلَّغ",
+  "dashboard.nominal": "غير مُبلَّغ",
   "dashboard.waitingForBds": "في انتظار تشغيل BDS",
   "dashboard.mspt": "مدة النبضة (MSPT)",
-  "dashboard.nominalMspt": "مثالي (< 50 مللي ثانية)",
+  "dashboard.nominalMspt": "غير مُبلَّغ",
   "dashboard.pid": "معرّف العملية (PID)",
   "dashboard.none": "لا يوجد",
   "dashboard.autoRestartGuard": "حارس إعادة التشغيل التلقائي",

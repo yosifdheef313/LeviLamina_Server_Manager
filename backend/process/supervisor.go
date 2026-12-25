@@ -26,8 +26,9 @@ var (
 	playerConnectRegex    = regexp.MustCompile(`Player connected:\s*([^,]+),\s*xuid:\s*([0-9a-zA-Z_-]+)`)
 	playerDisconnectRegex = regexp.MustCompile(`Player disconnected:\s*([^,]+),\s*xuid:\s*([0-9a-zA-Z_-]+)`)
 	serverLagRegex        = regexp.MustCompile(`Running\s+(\d+)ms\s+behind,\s+skipping\s+(\d+)\s+tick`)
-	tpsLogRegex           = regexp.MustCompile(`(?i)(?:tps|ticks per second)[:=\s]+([0-9.]+)`)
-	msptLogRegex          = regexp.MustCompile(`(?i)(?:mspt|tick time)[:=\s]+([0-9.]+)\s*ms`)
+	tpsLogRegex           = regexp.MustCompile(`(?i)(?:^|[\s\[\]|,;])(?:current\s+|server\s+|avg\.?\s*)?(?:tps|ticks\s+per\s+second)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\b`)
+	msptLogRegex          = regexp.MustCompile(`(?i)(?:^|[\s\[\]|,;])(?:avg\.?\s*)?(?:mspt|tick\s+time)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*ms\b`)
+	chatLineRegex         = regexp.MustCompile(`(?:^|\]\s+)<[^>\r\n]+>\s`)
 )
 
 type ProcessSupervisor struct {
@@ -50,8 +51,9 @@ type ProcessSupervisor struct {
 	autoRestart          bool
 	activePlayers        map[string]models.ServerPlayer
 	lastReportedTPS      *float64
+	lastTPSTime          time.Time
 	lastReportedMSPT     *float64
-	lastTickLagTime      time.Time
+	lastMSPTTime         time.Time
 }
 
 func NewProcessSupervisor() *ProcessSupervisor {
@@ -128,6 +130,10 @@ func (ps *ProcessSupervisor) Start(serverPath string, autoRestart bool) error {
 	ps.autoRestart = autoRestart
 	ps.intentionalStop = false
 	ps.portConflictDetected = false
+	ps.lastReportedTPS = nil
+	ps.lastTPSTime = time.Time{}
+	ps.lastReportedMSPT = nil
+	ps.lastMSPTTime = time.Time{}
 
 	// Parse server.properties to determine configured Bedrock UDP ports
 	targetPort := 19132
@@ -317,49 +323,7 @@ func (ps *ProcessSupervisor) readStream(reader io.Reader) {
 			ps.mu.Unlock()
 		}
 
-		// Detect server lag warnings: "Running 500ms behind, skipping 10 tick(s)"
-		if lm := serverLagRegex.FindStringSubmatch(line); len(lm) == 3 {
-			behindMs, _ := strconv.ParseFloat(lm[1], 64)
-			skippedTicks, _ := strconv.ParseFloat(lm[2], 64)
-			if skippedTicks > 0 {
-				tickMs := 50.0 + (behindMs / skippedTicks)
-				tps := 1000.0 / tickMs
-				if tps > 20.0 {
-					tps = 20.0
-				}
-				ps.mu.Lock()
-				ps.lastReportedTPS = &tps
-				ps.lastReportedMSPT = &tickMs
-				ps.lastTickLagTime = time.Now()
-				ps.mu.Unlock()
-			}
-		}
-
-		// Detect explicit plugin/LeviOptimize TPS outputs
-		if tm := tpsLogRegex.FindStringSubmatch(line); len(tm) == 2 {
-			if tVal, err := strconv.ParseFloat(tm[1], 64); err == nil && tVal > 0 && tVal <= 25.0 {
-				ps.mu.Lock()
-				ps.lastReportedTPS = &tVal
-				msptVal := 1000.0 / tVal
-				ps.lastReportedMSPT = &msptVal
-				ps.lastTickLagTime = time.Now()
-				ps.mu.Unlock()
-			}
-		}
-
-		if mm := msptLogRegex.FindStringSubmatch(line); len(mm) == 2 {
-			if mVal, err := strconv.ParseFloat(mm[1], 64); err == nil && mVal > 0 {
-				ps.mu.Lock()
-				ps.lastReportedMSPT = &mVal
-				tVal := 1000.0 / mVal
-				if tVal > 20.0 {
-					tVal = 20.0
-				}
-				ps.lastReportedTPS = &tVal
-				ps.lastTickLagTime = time.Now()
-				ps.mu.Unlock()
-			}
-		}
+		ps.parseTickMetrics(line)
 
 		if strings.Contains(line, "may be in use by another process") {
 			ps.mu.Lock()
@@ -371,9 +335,70 @@ func (ps *ProcessSupervisor) readStream(reader io.Reader) {
 	}
 }
 
+func (ps *ProcessSupervisor) parseTickMetrics(line string) {
+	// Ignore player chat lines ("<Player> tps: 5") so chat cannot spoof telemetry.
+	if chatLineRegex.MatchString(line) {
+		return
+	}
+
+	now := time.Now()
+
+	// Detect server lag warnings: "Running 500ms behind, skipping 10 tick(s)"
+	if lm := serverLagRegex.FindStringSubmatch(line); len(lm) == 3 {
+		behindMs, _ := strconv.ParseFloat(lm[1], 64)
+		skippedTicks, _ := strconv.ParseFloat(lm[2], 64)
+		if skippedTicks > 0 {
+			tickMs := 50.0 + (behindMs / skippedTicks)
+			tps := 1000.0 / tickMs
+			if tps > 20.0 {
+				tps = 20.0
+			}
+			ps.mu.Lock()
+			ps.lastReportedTPS = &tps
+			ps.lastTPSTime = now
+			ps.lastReportedMSPT = &tickMs
+			ps.lastMSPTTime = now
+			ps.mu.Unlock()
+			return
+		}
+	}
+
+	// Parse TPS and MSPT independently so we never fabricate MSPT = 1000 / TPS
+	// (e.g. a healthy 20 TPS server is not necessarily at 50 ms MSPT).
+	var parsedTPS *float64
+	if tm := tpsLogRegex.FindStringSubmatch(line); len(tm) == 2 {
+		if tVal, err := strconv.ParseFloat(tm[1], 64); err == nil && tVal > 0 && tVal <= 25.0 {
+			if tVal > 20.0 {
+				tVal = 20.0
+			}
+			parsedTPS = &tVal
+		}
+	}
+
+	var parsedMSPT *float64
+	if mm := msptLogRegex.FindStringSubmatch(line); len(mm) == 2 {
+		if mVal, err := strconv.ParseFloat(mm[1], 64); err == nil && mVal > 0 && mVal <= 10000.0 {
+			parsedMSPT = &mVal
+		}
+	}
+
+	if parsedTPS != nil || parsedMSPT != nil {
+		ps.mu.Lock()
+		if parsedTPS != nil {
+			ps.lastReportedTPS = parsedTPS
+			ps.lastTPSTime = now
+		}
+		if parsedMSPT != nil {
+			ps.lastReportedMSPT = parsedMSPT
+			ps.lastMSPTTime = now
+		}
+		ps.mu.Unlock()
+	}
+}
+
 // GetTickMetrics returns real TPS and MSPT metrics reported by BDS lag warnings
-// or server profiler plugins (e.g. LeviOptimize). When no sample was reported
-// within the last 15 seconds, returns (nil, nil, false) so telemetry never fakes numbers.
+// or server profiler plugins (e.g. LeviOptimize). Each metric expires independently
+// after 15 seconds and is never synthesized from the other or faked when unreported.
 func (ps *ProcessSupervisor) GetTickMetrics() (*float64, *float64, bool) {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
@@ -382,11 +407,20 @@ func (ps *ProcessSupervisor) GetTickMetrics() (*float64, *float64, bool) {
 		return nil, nil, false
 	}
 
-	if !ps.lastTickLagTime.IsZero() && time.Since(ps.lastTickLagTime) < 15*time.Second {
-		return ps.lastReportedTPS, ps.lastReportedMSPT, true
+	var tps, mspt *float64
+	measured := false
+	if ps.lastReportedTPS != nil && !ps.lastTPSTime.IsZero() && time.Since(ps.lastTPSTime) < 15*time.Second {
+		v := *ps.lastReportedTPS
+		tps = &v
+		measured = true
+	}
+	if ps.lastReportedMSPT != nil && !ps.lastMSPTTime.IsZero() && time.Since(ps.lastMSPTTime) < 15*time.Second {
+		v := *ps.lastReportedMSPT
+		mspt = &v
+		measured = true
 	}
 
-	return nil, nil, false
+	return tps, mspt, measured
 }
 
 // GetServerPort returns the configured IPv4 UDP port of the active server.
@@ -413,6 +447,10 @@ func (ps *ProcessSupervisor) waitProcess(cmd *exec.Cmd) {
 
 	ps.mu.Lock()
 	ps.activePlayers = make(map[string]models.ServerPlayer)
+	ps.lastReportedTPS = nil
+	ps.lastTPSTime = time.Time{}
+	ps.lastReportedMSPT = nil
+	ps.lastMSPTTime = time.Time{}
 	wasIntentional := ps.intentionalStop
 	var newStatus models.ServerStatus
 	if wasIntentional {
