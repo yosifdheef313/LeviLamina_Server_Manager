@@ -40,6 +40,13 @@ func (pe *PreflightEngine) RunPreflight(serverPath string, addonSync func(string
 		VCRedistInstalled: checkVCRedist(),
 	}
 
+	// ---------------- 0. Detect Active OS Network Profile ----------------
+	netProf := DetectActiveNetworkProfile()
+	report.NetworkProfile = netProf.Profile
+	report.NetworkInterface = netProf.InterfaceAlias
+	report.IPv4Connectivity = netProf.IPv4Connectivity
+	report.IPv6Connectivity = netProf.IPv6Connectivity
+
 	// ---------------- 1. Check Visual C++ Redistributable (or Wine on Linux) ----------------
 	if !report.VCRedistInstalled {
 		if platform.IsWindows() {
@@ -61,13 +68,16 @@ func (pe *PreflightEngine) RunPreflight(serverPath string, addonSync func(string
 	if err == nil {
 		modified := false
 
-		// Verify transport is raknet (nethernet can break external UDP joins)
-		currTransport := props.Get("transport", "")
-		if currTransport == "" || strings.EqualFold(currTransport, "nethernet") {
+		// Smart transport detection: keep nethernet on BDS 1.26.51+ (where it is native),
+		// and default empty/legacy servers to raknet.
+		currTransport := strings.ToLower(strings.TrimSpace(props.Get("transport", "")))
+		if currTransport == "" || (currTransport == "nethernet" && !serverUsesNativeNetherNet(serverPath)) {
 			props.Set("transport", "raknet")
+			currTransport = "raknet"
 			modified = true
 			report.FixedIssues = append(report.FixedIssues, "Corrected server network transport protocol to 'raknet' for reliable external connections.")
 		}
+		report.ServerTransport = currTransport
 
 		// Read and validate IPv4 port
 		p4, p4Err := strconv.Atoi(props.Get("server-port", "19132"))
@@ -229,6 +239,18 @@ func getPreferredLanIP() string {
 		}
 	}
 	return ""
+}
+
+func serverUsesNativeNetherNet(serverPath string) bool {
+	// Detect BDS 1.26.51+ via .lip/state.json or LeviLamina manifest version when present.
+	statePath := filepath.Join(serverPath, ".lip", "state.json")
+	if data, err := os.ReadFile(statePath); err == nil {
+		lower := strings.ToLower(string(data))
+		if strings.Contains(lower, "1.26.5") || strings.Contains(lower, "1.26.6") || strings.Contains(lower, "1.26.7") || strings.Contains(lower, "26.6") || strings.Contains(lower, "26.7") {
+			return true
+		}
+	}
+	return false
 }
 
 func (pe *PreflightEngine) verifyPortsAndCleanZombies(targetPort int, report *models.JoinHealthReport) {

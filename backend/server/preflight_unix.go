@@ -10,6 +10,25 @@ import (
 	"levilamina-server-manager/backend/models"
 )
 
+// NetworkProfileInfo captures the active OS network category and adapter details.
+type NetworkProfileInfo struct {
+	Profile          string
+	InterfaceAlias   string
+	IPv4Connectivity string
+	IPv6Connectivity string
+}
+
+// DetectActiveNetworkProfile reports the active firewall tool on Unix-like systems.
+func DetectActiveNetworkProfile() NetworkProfileInfo {
+	if _, err := exec.LookPath("ufw"); err == nil {
+		return NetworkProfileInfo{Profile: "ufw", IPv4Connectivity: "Internet"}
+	}
+	if _, err := exec.LookPath("firewall-cmd"); err == nil {
+		return NetworkProfileInfo{Profile: "firewalld", IPv4Connectivity: "Internet"}
+	}
+	return NetworkProfileInfo{Profile: "Linux", IPv4Connectivity: "Internet"}
+}
+
 func (pe *PreflightEngine) fixLoopbackExemption(report *models.JoinHealthReport, _ bool) {
 	report.LoopbackFixed = true
 }

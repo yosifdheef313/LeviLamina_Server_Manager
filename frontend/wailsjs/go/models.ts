@@ -899,6 +899,11 @@ export namespace models {
 	    portIpv6: number;
 	    isAdmin: boolean;
 	    lanIp?: string;
+	    networkProfile?: string;
+	    networkInterface?: string;
+	    ipv4Connectivity?: string;
+	    ipv6Connectivity?: string;
+	    serverTransport?: string;
 	    vcRedistInstalled: boolean;
 	    fixedIssues: string[];
 	    warnings: string[];
@@ -919,6 +924,11 @@ export namespace models {
 	        this.portIpv6 = source["portIpv6"];
 	        this.isAdmin = source["isAdmin"];
 	        this.lanIp = source["lanIp"];
+	        this.networkProfile = source["networkProfile"];
+	        this.networkInterface = source["networkInterface"];
+	        this.ipv4Connectivity = source["ipv4Connectivity"];
+	        this.ipv6Connectivity = source["ipv6Connectivity"];
+	        this.serverTransport = source["serverTransport"];
 	        this.vcRedistInstalled = source["vcRedistInstalled"];
 	        this.fixedIssues = source["fixedIssues"];
 	        this.warnings = source["warnings"];
@@ -1198,7 +1208,13 @@ export namespace models {
 	export class PlayitTunnelInfo {
 	    id: string;
 	    displayAddress: string;
+	    externalHost?: string;
+	    externalPort?: number;
+	    externalPortEnd?: number;
+	    tunnelType?: string;
+	    proto?: string;
 	    destination: string;
+	    localPort?: number;
 	    isDisabled: boolean;
 	    disabledReason?: string;
 	
@@ -1210,7 +1226,13 @@ export namespace models {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.displayAddress = source["displayAddress"];
+	        this.externalHost = source["externalHost"];
+	        this.externalPort = source["externalPort"];
+	        this.externalPortEnd = source["externalPortEnd"];
+	        this.tunnelType = source["tunnelType"];
+	        this.proto = source["proto"];
 	        this.destination = source["destination"];
+	        this.localPort = source["localPort"];
 	        this.isDisabled = source["isDisabled"];
 	        this.disabledReason = source["disabledReason"];
 	    }
@@ -1235,6 +1257,13 @@ export namespace models {
 	    reconnecting?: boolean;
 	    reconnectAttempt?: number;
 	    maxReconnects?: number;
+	    networkProfile?: string;
+	    networkInterface?: string;
+	    serverTransport?: string;
+	    relayReachable?: boolean;
+	    relayPingMs?: number;
+	    relayVersion?: string;
+	    diagSummary?: string;
 	    bytesIn: number;
 	    bytesOut: number;
 	    activeUdp: number;
@@ -1266,6 +1295,13 @@ export namespace models {
 	        this.reconnecting = source["reconnecting"];
 	        this.reconnectAttempt = source["reconnectAttempt"];
 	        this.maxReconnects = source["maxReconnects"];
+	        this.networkProfile = source["networkProfile"];
+	        this.networkInterface = source["networkInterface"];
+	        this.serverTransport = source["serverTransport"];
+	        this.relayReachable = source["relayReachable"];
+	        this.relayPingMs = source["relayPingMs"];
+	        this.relayVersion = source["relayVersion"];
+	        this.diagSummary = source["diagSummary"];
 	        this.bytesIn = source["bytesIn"];
 	        this.bytesOut = source["bytesOut"];
 	        this.activeUdp = source["activeUdp"];

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"levilamina-server-manager/backend/models"
 )
 
 func TestPickPlayitAssets_PrefersSignedX64(t *testing.T) {
@@ -282,5 +284,39 @@ func TestIsUDPPortInUse_AndReconnectResetOnStop(t *testing.T) {
 	}
 	if reconnectDelay(1) != 2*time.Second || reconnectDelay(5) != 30*time.Second {
 		t.Fatalf("unexpected backoff schedule")
+	}
+}
+
+func TestEnrichFromRundata_ResolvesNetherNetAllocatedPort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"account_status":"email-not-verified","tunnels":[{"id":"t-nn","tunnel_type":"nethernet-with-signaling","proto":"both","assigned_domain":"example.tun.ply.gg","local_ip":"127.0.0.1","local_port":19132,"port":{"from":62049,"to":62050}}]}}`))
+	}))
+	defer srv.Close()
+
+	m := NewPlayitManager(t.TempDir())
+	m.apiBase = srv.URL
+	m.agentSecret = "secret"
+	m.status.State = "online"
+	m.status.NetworkProfile = "Public"
+	m.status.NetworkInterface = "Ethernet"
+	m.status.ServerTransport = "raknet"
+	// Simulate playitd omitting :62049 in IPC display_address.
+	m.status.Tunnels = []models.PlayitTunnelInfo{{ID: "t-nn", DisplayAddress: "example.tun.ply.gg"}}
+
+	m.enrichFromRundata(true)
+	st := m.GetStatus()
+	if len(st.Tunnels) != 1 {
+		t.Fatalf("expected 1 tunnel")
+	}
+	got := st.Tunnels[0]
+	if got.ExternalHost != "example.tun.ply.gg" || got.ExternalPort != 62049 || got.DisplayAddress != "example.tun.ply.gg:62049" {
+		t.Fatalf("expected enriched host/port 62049, got %+v", got)
+	}
+	if got.TunnelType != "nethernet-with-signaling" || got.LocalPort != 19132 {
+		t.Fatalf("unexpected metadata: %+v", got)
+	}
+	if !strings.Contains(st.DiagSummary, "Public") || !strings.Contains(st.DiagSummary, "62049") || !strings.Contains(st.DiagSummary, "email") {
+		t.Fatalf("expected smart diag summary to mention Public, 62049, and email, got %q", st.DiagSummary)
 	}
 }

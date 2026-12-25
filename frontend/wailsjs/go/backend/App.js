@@ -414,6 +414,10 @@ export function RefreshMarketplaceDefinitions() {
   return window['go']['backend']['App']['RefreshMarketplaceDefinitions']();
 }
 
+export function RefreshPlayitTunnel(arg1) {
+  return window['go']['backend']['App']['RefreshPlayitTunnel'](arg1);
+}
+
 export function RemoveAllowlistPlayer(arg1, arg2) {
   return window['go']['backend']['App']['RemoveAllowlistPlayer'](arg1, arg2);
 }

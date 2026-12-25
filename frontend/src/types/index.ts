@@ -513,6 +513,11 @@ export interface JoinHealthReport {
   portIpv6: number;
   isAdmin?: boolean;
   lanIp?: string;
+  networkProfile?: string;
+  networkInterface?: string;
+  ipv4Connectivity?: string;
+  ipv6Connectivity?: string;
+  serverTransport?: string;
   vcRedistInstalled?: boolean;
   fixedIssues: string[];
   warnings: string[];
@@ -521,7 +526,13 @@ export interface JoinHealthReport {
 export interface PlayitTunnelInfo {
   id: string;
   displayAddress: string;
+  externalHost?: string;
+  externalPort?: number;
+  externalPortEnd?: number;
+  tunnelType?: string;
+  proto?: string;
   destination: string;
+  localPort?: number;
   isDisabled: boolean;
   disabledReason?: string;
 }
@@ -546,6 +557,13 @@ export interface PlayitStatus {
   reconnecting?: boolean;
   reconnectAttempt?: number;
   maxReconnects?: number;
+  networkProfile?: string;
+  networkInterface?: string;
+  serverTransport?: string;
+  relayReachable?: boolean;
+  relayPingMs?: number;
+  relayVersion?: string;
+  diagSummary?: string;
   bytesIn: number;
   bytesOut: number;
   activeUdp: number;

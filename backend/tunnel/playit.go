@@ -73,6 +73,23 @@ type PlayitManager struct {
 	autoCreateAttempted    bool
 	autoCreateRunning      bool
 	lastAutoOpenedClaimURL string
+	lastRundataAt          time.Time
+	rundataCache           map[string]rundataTunnelMeta
+	rundataRunning         bool
+	probeRelayRunning      bool
+	lastRelayProbeAt       time.Time
+}
+
+type rundataTunnelMeta struct {
+	ID              string
+	TunnelType      string
+	Proto           string
+	AssignedDomain  string
+	CustomDomain    string
+	ExternalPort    int
+	ExternalPortEnd int
+	LocalIP         string
+	LocalPort       int
 }
 
 func NewPlayitManager(llsmDir string) *PlayitManager {
@@ -766,6 +783,9 @@ func (m *PlayitManager) ResetAccount() error {
 	}
 	_ = os.Remove(m.secretPath())
 	m.mu.Lock()
+	m.rundataCache = nil
+	m.lastRundataAt = time.Time{}
+	m.lastRelayProbeAt = time.Time{}
 	m.agentSecret = ""
 	m.pendingSecret = ""
 	m.autoCreateAttempted = false
@@ -779,6 +799,10 @@ func (m *PlayitManager) ResetAccount() error {
 	m.status.LoginLink = ""
 	m.status.AutoSetupState = ""
 	m.status.AutoSetupMessage = ""
+	m.status.RelayReachable = nil
+	m.status.RelayPingMs = 0
+	m.status.RelayVersion = ""
+	m.status.DiagSummary = ""
 	m.status.Error = ""
 	m.status.Message = "Playit.gg account unlinked. Click Start Tunnel to link again."
 	m.publishLocked()
@@ -1043,6 +1067,333 @@ func (m *PlayitManager) ensureBedrockTunnel(port int, manual bool) {
 	}
 
 	m.setAutoSetupResult("created", fmt.Sprintf("Created Bedrock UDP tunnel for 127.0.0.1:%d — waiting for Playit.gg to assign your address...", port))
+}
+
+// SetNetworkContext attaches the detected OS network profile and server transport
+// so smart diagnostics can evaluate firewall/tunnel compatibility accurately.
+func (m *PlayitManager) SetNetworkContext(profile, iface, transport string) models.PlayitStatus {
+	m.mu.Lock()
+	m.status.NetworkProfile = strings.TrimSpace(profile)
+	m.status.NetworkInterface = strings.TrimSpace(iface)
+	m.status.ServerTransport = strings.ToLower(strings.TrimSpace(transport))
+	m.updateDiagSummaryLocked()
+	m.publishLocked()
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	return snap
+}
+
+// RefreshStatus queries /agents/rundata for exact allocated ports/tunnel types and
+// runs a live end-to-end RakNet UDP ping against the external Playit endpoint.
+func (m *PlayitManager) RefreshStatus(port int) models.PlayitStatus {
+	m.SetTargetPort(port)
+	m.enrichFromRundata(true)
+	m.probeActiveRelay(true)
+	m.mu.Lock()
+	m.updateDiagSummaryLocked()
+	m.publishLocked()
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	return snap
+}
+
+func (m *PlayitManager) enrichFromRundata(force bool) {
+	m.mu.Lock()
+	if m.rundataRunning {
+		m.mu.Unlock()
+		return
+	}
+	if !force && !m.lastRundataAt.IsZero() && time.Since(m.lastRundataAt) < 15*time.Second {
+		m.mu.Unlock()
+		return
+	}
+	secret := m.loadSecretLocked()
+	apiBase := m.apiBase
+	if apiBase == "" {
+		apiBase = playitAPIBase
+	}
+	if secret == "" {
+		m.mu.Unlock()
+		return
+	}
+	m.rundataRunning = true
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		m.rundataRunning = false
+		m.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := m.postPlayitAPIAuth(ctx, apiBase, "/agents/rundata", secret, map[string]any{})
+	if err != nil || res.Status != "success" {
+		return
+	}
+
+	var parsed struct {
+		AccountStatus string `json:"account_status"`
+		Tunnels       []struct {
+			ID             string `json:"id"`
+			TunnelType     string `json:"tunnel_type"`
+			Proto          string `json:"proto"`
+			AssignedDomain string `json:"assigned_domain"`
+			CustomDomain   string `json:"custom_domain"`
+			LocalIP        string `json:"local_ip"`
+			LocalPort      int    `json:"local_port"`
+			Port           struct {
+				From int `json:"from"`
+				To   int `json:"to"`
+			} `json:"port"`
+		} `json:"tunnels"`
+	}
+	if err := json.Unmarshal(res.Data, &parsed); err != nil {
+		return
+	}
+
+	cache := make(map[string]rundataTunnelMeta, len(parsed.Tunnels))
+	for _, t := range parsed.Tunnels {
+		meta := rundataTunnelMeta{
+			ID:              t.ID,
+			TunnelType:      t.TunnelType,
+			Proto:           t.Proto,
+			AssignedDomain:  strings.TrimSpace(t.AssignedDomain),
+			CustomDomain:    strings.TrimSpace(t.CustomDomain),
+			ExternalPort:    t.Port.From,
+			ExternalPortEnd: t.Port.To,
+			LocalIP:         strings.TrimSpace(t.LocalIP),
+			LocalPort:       t.LocalPort,
+		}
+		if t.ID != "" {
+			cache[t.ID] = meta
+		}
+		if meta.AssignedDomain != "" {
+			cache[strings.ToLower(meta.AssignedDomain)] = meta
+		}
+	}
+
+	m.mu.Lock()
+	m.rundataCache = cache
+	m.lastRundataAt = time.Now()
+	if parsed.AccountStatus != "" {
+		m.status.AccountStatus = parsed.AccountStatus
+	}
+	m.applyRundataToTunnelsLocked()
+	m.updateDiagSummaryLocked()
+	m.publishLocked()
+	m.mu.Unlock()
+}
+
+func splitHostPortLoose(raw string) (host string, port int) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", 0
+	}
+	if h, pStr, err := net.SplitHostPort(raw); err == nil {
+		var p int
+		if _, err := fmt.Sscanf(pStr, "%d", &p); err == nil && p > 0 && p <= 65535 {
+			return strings.TrimSpace(h), p
+		}
+	}
+	idx := strings.LastIndexByte(raw, ':')
+	if idx > 0 && idx < len(raw)-1 {
+		var p int
+		if _, err := fmt.Sscanf(strings.TrimSpace(raw[idx+1:]), "%d", &p); err == nil && p > 0 && p <= 65535 {
+			return strings.TrimSpace(raw[:idx]), p
+		}
+	}
+	return raw, 0
+}
+
+func (m *PlayitManager) applyRundataToTunnelsLocked() {
+	for i := range m.status.Tunnels {
+		t := &m.status.Tunnels[i]
+		parsedHost, parsedPort := splitHostPortLoose(t.DisplayAddress)
+		if t.ExternalHost == "" {
+			t.ExternalHost = parsedHost
+		}
+		if t.ExternalPort == 0 && parsedPort > 0 {
+			t.ExternalPort = parsedPort
+		}
+		_, destPort := splitHostPortLoose(t.Destination)
+		if t.LocalPort == 0 && destPort > 0 {
+			t.LocalPort = destPort
+		}
+
+		var meta rundataTunnelMeta
+		var ok bool
+		if m.rundataCache != nil {
+			meta, ok = m.rundataCache[t.ID]
+			if !ok && parsedHost != "" {
+				meta, ok = m.rundataCache[strings.ToLower(parsedHost)]
+			}
+		}
+		if ok {
+			host := meta.CustomDomain
+			if host == "" {
+				host = meta.AssignedDomain
+			}
+			if host != "" {
+				t.ExternalHost = host
+			}
+			if meta.ExternalPort > 0 {
+				t.ExternalPort = meta.ExternalPort
+				t.ExternalPortEnd = meta.ExternalPortEnd
+			}
+			if meta.TunnelType != "" {
+				t.TunnelType = meta.TunnelType
+			}
+			if meta.Proto != "" {
+				t.Proto = meta.Proto
+			}
+			if meta.LocalPort > 0 {
+				t.LocalPort = meta.LocalPort
+				if t.Destination == "" {
+					ip := meta.LocalIP
+					if ip == "" {
+						ip = "127.0.0.1"
+					}
+					t.Destination = fmt.Sprintf("%s:%d", ip, meta.LocalPort)
+				}
+			}
+			if t.ExternalHost != "" && t.ExternalPort > 0 {
+				t.DisplayAddress = fmt.Sprintf("%s:%d", t.ExternalHost, t.ExternalPort)
+			}
+		}
+	}
+}
+
+// probeRakNetRelay sends a standard Bedrock RakNet Unconnected Ping to host:port and
+// parses the server version and measured RTT from the 0x1C Unconnected Pong reply.
+func probeRakNetRelay(host string, port int, timeout time.Duration) (reachable bool, rttMs int, version string) {
+	host = strings.TrimSpace(host)
+	if host == "" || port <= 0 || port > 65535 {
+		return false, 0, ""
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	addr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", host, port))
+	if err != nil {
+		return false, 0, ""
+	}
+	conn, err := net.DialUDP("udp4", nil, addr)
+	if err != nil {
+		return false, 0, ""
+	}
+	defer conn.Close()
+
+	ping := []byte{
+		0x01,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+		0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	start := time.Now()
+	if _, err := conn.Write(ping); err != nil {
+		return false, 0, ""
+	}
+	buf := make([]byte, 2048)
+	n, err := conn.Read(buf)
+	if err != nil || n < 35 || buf[0] != 0x1C {
+		return false, 0, ""
+	}
+	rtt := int(time.Since(start).Milliseconds())
+	motd := string(buf[35:n])
+	parts := strings.Split(motd, ";")
+	ver := ""
+	if len(parts) >= 4 {
+		ver = strings.TrimSpace(parts[3])
+	}
+	return true, rtt, ver
+}
+
+func (m *PlayitManager) probeActiveRelay(force bool) {
+	m.mu.Lock()
+	if m.probeRelayRunning {
+		m.mu.Unlock()
+		return
+	}
+	if !force && !m.lastRelayProbeAt.IsZero() && time.Since(m.lastRelayProbeAt) < 20*time.Second {
+		m.mu.Unlock()
+		return
+	}
+	if len(m.status.Tunnels) == 0 || !m.status.LocalServerReady {
+		if force {
+			m.status.RelayReachable = nil
+			m.status.RelayPingMs = 0
+			m.status.RelayVersion = ""
+		}
+		m.mu.Unlock()
+		return
+	}
+	t := m.status.Tunnels[0]
+	host := t.ExternalHost
+	port := t.ExternalPort
+	if host == "" || port == 0 {
+		host, port = splitHostPortLoose(t.DisplayAddress)
+	}
+	if host == "" || port == 0 {
+		m.mu.Unlock()
+		return
+	}
+	m.probeRelayRunning = true
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		m.probeRelayRunning = false
+		m.mu.Unlock()
+	}()
+
+	ok, rtt, ver := probeRakNetRelay(host, port, 2500*time.Millisecond)
+	m.mu.Lock()
+	m.lastRelayProbeAt = time.Now()
+	m.status.RelayReachable = &ok
+	m.status.RelayPingMs = rtt
+	m.status.RelayVersion = ver
+	m.updateDiagSummaryLocked()
+	m.publishLocked()
+	m.mu.Unlock()
+}
+
+func (m *PlayitManager) updateDiagSummaryLocked() {
+	parts := make([]string, 0, 3)
+	if isUnverifiedAccountStatus(m.status.AccountStatus) {
+		parts = append(parts, "Verify your Playit.gg email to keep auto-setup and tunnels reliable.")
+	}
+	if strings.EqualFold(m.status.NetworkProfile, "Public") {
+		iface := m.status.NetworkInterface
+		if iface == "" {
+			iface = "active adapter"
+		}
+		parts = append(parts, fmt.Sprintf("Windows network on %s is Public — run Fix Firewall as Admin if direct/LAN joins fail.", iface))
+	}
+	if len(m.status.Tunnels) > 0 {
+		t := m.status.Tunnels[0]
+		if strings.Contains(strings.ToLower(t.TunnelType), "nethernet") && m.status.ServerTransport == "raknet" {
+			verNote := ""
+			if m.status.RelayVersion != "" {
+				verNote = fmt.Sprintf(" (server BDS %s)", m.status.RelayVersion)
+			}
+			parts = append(parts, fmt.Sprintf("Tunnel type is %s while server uses raknet%s. Share port %d (not 19132), and make sure friends match the server version.", t.TunnelType, verNote, t.ExternalPort))
+		}
+		if m.status.RelayReachable != nil {
+			if *m.status.RelayReachable {
+				if m.status.RelayPingMs > 200 {
+					parts = append(parts, fmt.Sprintf("Tunnel verified live (%d ms relay RTT — high due to relay distance; Port Forwarding gives lower ping).", m.status.RelayPingMs))
+				} else {
+					parts = append(parts, fmt.Sprintf("Tunnel verified live (%d ms RTT).", m.status.RelayPingMs))
+				}
+			} else if m.status.LocalServerReady {
+				parts = append(parts, "Tunnel endpoint did not answer RakNet ping — check Playit.gg email verification, local port, or click Reconnect.")
+			}
+		}
+	}
+	m.status.DiagSummary = strings.Join(parts, " ")
 }
 
 func (m *PlayitManager) setAutoSetupResult(state, message string) {
@@ -1433,10 +1784,14 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 				})
 			}
 			m.status.Tunnels = tunnels
+			m.applyRundataToTunnelsLocked()
 			m.status.State = "online"
 			m.status.Error = ""
 			m.status.ClaimURL = ""
 			m.status.ClaimCode = ""
+			m.updateDiagSummaryLocked()
+			needEnrich := len(tunnels) > 0 && m.loadSecretLocked() != ""
+			needProbe := len(tunnels) > 0 && localReady
 			if len(tunnels) == 0 {
 				if len(ag.PendingTunnels) > 0 {
 					m.status.Message = fmt.Sprintf("Tunnel pending (%s)...", ag.PendingTunnels[0].StatusMsg)
@@ -1461,6 +1816,22 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 				}
 				m.status.Message = fmt.Sprintf("Online (%d tunnel%s active)", len(tunnels), plural(len(tunnels)))
 			}
+			m.publishLocked()
+			m.mu.Unlock()
+
+			if needEnrich {
+				go func() {
+					m.enrichFromRundata(false)
+					if needProbe {
+						m.probeActiveRelay(false)
+					}
+				}()
+			} else if needProbe {
+				go m.probeActiveRelay(false)
+			} else if triggerAutoCreate {
+				go m.ensureBedrockTunnel(targetPort, false)
+			}
+			return
 		}
 	case "stopping":
 		m.status.State = "stopped"

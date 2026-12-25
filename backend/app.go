@@ -680,16 +680,51 @@ func (a *App) ensurePlayitMgr() *tunnel.PlayitManager {
 	return a.playitMgr
 }
 
+func (a *App) resolveServerTransport(serverID string) string {
+	var serverPath string
+	if serverID != "" && a.db != nil {
+		if s, ok := a.db.GetServer(serverID); ok {
+			serverPath = s.Path
+		}
+	}
+	if serverPath == "" {
+		if act := a.GetActiveServer(); act != nil {
+			serverPath = act.Path
+		}
+	}
+	if serverPath == "" {
+		return ""
+	}
+	if props, err := server.LoadProperties(serverPath); err == nil {
+		return strings.ToLower(strings.TrimSpace(props.Get("transport", "raknet")))
+	}
+	return ""
+}
+
+func (a *App) syncPlayitContext(serverID string) *tunnel.PlayitManager {
+	mgr := a.ensurePlayitMgr()
+	mgr.SetTargetPort(a.resolveServerPort(serverID))
+	prof := server.DetectActiveNetworkProfile()
+	mgr.SetNetworkContext(prof.Profile, prof.InterfaceAlias, a.resolveServerTransport(serverID))
+	return mgr
+}
+
 func (a *App) GetPlayitStatus() models.PlayitStatus {
 	return a.ensurePlayitMgr().GetStatus()
 }
 
 func (a *App) SetPlayitTargetPort(serverID string) models.PlayitStatus {
-	return a.ensurePlayitMgr().SetTargetPort(a.resolveServerPort(serverID))
+	return a.syncPlayitContext(serverID).GetStatus()
+}
+
+func (a *App) RefreshPlayitTunnel(serverID string) models.PlayitStatus {
+	mgr := a.syncPlayitContext(serverID)
+	port := a.resolveServerPort(serverID)
+	return mgr.RefreshStatus(port)
 }
 
 func (a *App) StartPlayitTunnel() (models.PlayitStatus, error) {
-	mgr := a.ensurePlayitMgr()
+	mgr := a.syncPlayitContext("")
 	port := a.resolveServerPort("")
 	if a.activityLogger != nil {
 		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel for port %d...", port)
@@ -698,7 +733,7 @@ func (a *App) StartPlayitTunnel() (models.PlayitStatus, error) {
 }
 
 func (a *App) StartPlayitTunnelForServer(serverID string) (models.PlayitStatus, error) {
-	mgr := a.ensurePlayitMgr()
+	mgr := a.syncPlayitContext(serverID)
 	port := a.resolveServerPort(serverID)
 	if a.activityLogger != nil {
 		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel for port %d...", port)
@@ -707,7 +742,7 @@ func (a *App) StartPlayitTunnelForServer(serverID string) (models.PlayitStatus, 
 }
 
 func (a *App) EnsurePlayitTunnel(serverID string) models.PlayitStatus {
-	mgr := a.ensurePlayitMgr()
+	mgr := a.syncPlayitContext(serverID)
 	port := a.resolveServerPort(serverID)
 	if a.activityLogger != nil {
 		a.activityLogger.Log("TUNNEL", "Checking/auto-creating Playit.gg Bedrock UDP tunnel for port %d...", port)
@@ -716,7 +751,7 @@ func (a *App) EnsurePlayitTunnel(serverID string) models.PlayitStatus {
 }
 
 func (a *App) ReconnectPlayitTunnel(serverID string) (models.PlayitStatus, error) {
-	mgr := a.ensurePlayitMgr()
+	mgr := a.syncPlayitContext(serverID)
 	port := a.resolveServerPort(serverID)
 	if a.activityLogger != nil {
 		a.activityLogger.Log("TUNNEL", "Reconnecting Playit.gg tunnel for port %d...", port)

@@ -3,15 +3,88 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"levilamina-server-manager/backend/models"
 	"levilamina-server-manager/backend/platform"
 )
+
+// NetworkProfileInfo captures the active OS network category and adapter details.
+type NetworkProfileInfo struct {
+	Profile          string
+	InterfaceAlias   string
+	IPv4Connectivity string
+	IPv6Connectivity string
+}
+
+// DetectActiveNetworkProfile queries Windows connection profiles to determine whether
+// the host is currently on a Public, Private, or DomainAuthenticated network.
+func DetectActiveNetworkProfile() NetworkProfileInfo {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ps := "Get-NetConnectionProfile | Select-Object InterfaceAlias,@{Name='Category';Expression={$_.NetworkCategory.ToString()}},@{Name='IPv4';Expression={$_.IPv4Connectivity.ToString()}},@{Name='IPv6';Expression={$_.IPv6Connectivity.ToString()}} | ConvertTo-Json -Compress"
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps)
+	platform.SetHidden(cmd, true)
+	out, err := cmd.Output()
+	if err != nil {
+		return NetworkProfileInfo{Profile: "Unknown"}
+	}
+
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return NetworkProfileInfo{Profile: "Unknown"}
+	}
+
+	type netProfJSON struct {
+		InterfaceAlias string `json:"InterfaceAlias"`
+		Category       string `json:"Category"`
+		IPv4           string `json:"IPv4"`
+		IPv6           string `json:"IPv6"`
+	}
+
+	var list []netProfJSON
+	if strings.HasPrefix(raw, "[") {
+		_ = json.Unmarshal([]byte(raw), &list)
+	} else {
+		var single netProfJSON
+		if json.Unmarshal([]byte(raw), &single) == nil {
+			list = append(list, single)
+		}
+	}
+	if len(list) == 0 {
+		return NetworkProfileInfo{Profile: "Unknown"}
+	}
+
+	chosen := list[0]
+	for _, p := range list {
+		if strings.EqualFold(p.IPv4, "Internet") {
+			chosen = p
+			break
+		}
+	}
+	cat := strings.TrimSpace(chosen.Category)
+	if strings.EqualFold(cat, "DomainAuthenticated") {
+		cat = "Domain"
+	}
+	if cat == "" {
+		cat = "Unknown"
+	}
+	return NetworkProfileInfo{
+		Profile:          cat,
+		InterfaceAlias:   strings.TrimSpace(chosen.InterfaceAlias),
+		IPv4Connectivity: strings.TrimSpace(chosen.IPv4),
+		IPv6Connectivity: strings.TrimSpace(chosen.IPv6),
+	}
+}
 
 func getSystem32Exe(name string) string {
 	sysRoot := os.Getenv("SystemRoot")
@@ -66,8 +139,19 @@ func (pe *PreflightEngine) fixLoopbackExemption(report *models.JoinHealthReport,
 func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int, report *models.JoinHealthReport, isAdmin bool) {
 	netsh := getSystem32Exe("netsh.exe")
 
+	fwProfile := "private,domain"
+	profileLabel := "Private/Domain"
+	if strings.EqualFold(report.NetworkProfile, "Public") {
+		fwProfile = "private,domain,public"
+		profileLabel = "Private/Domain/Public"
+	}
+
 	if !isAdmin {
-		report.Warnings = append(report.Warnings, "Manager is not running with Administrator privileges. Windows Firewall rules could not be configured automatically. If external players cannot connect, run LLSM as Administrator or allow port 19132 UDP in Windows Defender Firewall.")
+		if strings.EqualFold(report.NetworkProfile, "Public") {
+			report.Warnings = append(report.Warnings, fmt.Sprintf("Active network (%s) is set to Public profile and manager is not running as Administrator. External players may be blocked unless LLSM runs as Admin or UDP ports %d/%d are allowed for Public profile.", report.NetworkInterface, p4, p6))
+		} else {
+			report.Warnings = append(report.Warnings, "Manager is not running with Administrator privileges. Windows Firewall rules could not be configured automatically. If external players cannot connect, run LLSM as Administrator or allow port 19132 UDP in Windows Defender Firewall.")
+		}
 		return
 	}
 
@@ -104,12 +188,12 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 			"action=allow",
 			"protocol=UDP",
 			fmt.Sprintf("localport=%s", portsArg),
-			"profile=private,domain",
+			"profile="+fwProfile,
 		)
 		platform.SetHidden(fwPorts, true)
 		if err := fwPorts.Run(); err == nil {
 			report.FirewallRulesAdded = true
-			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Configured Windows Defender Firewall inbound rule (Private/Domain) for UDP ports %d & %d.", p4, p6))
+			report.FixedIssues = append(report.FixedIssues, fmt.Sprintf("Detected active network profile '%s' (%s) — configured Windows Defender Firewall inbound rule (%s) for UDP ports %d & %d.", report.NetworkProfile, report.NetworkInterface, profileLabel, p4, p6))
 		} else {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("ERR_FIREWALL_BLOCKED: Failed to register firewall rule for UDP ports %d & %d: %v", p4, p6, err))
 		}
@@ -126,7 +210,7 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 				"action=allow",
 				fmt.Sprintf("program=%s", modExe),
 				"enable=yes",
-				"profile=private,domain",
+				"profile="+fwProfile,
 			)
 			platform.SetHidden(fwMod, true)
 			_ = fwMod.Run()
@@ -144,7 +228,7 @@ func (pe *PreflightEngine) configureFirewallRules(serverPath string, p4, p6 int,
 				"action=allow",
 				fmt.Sprintf("program=%s", bdsExe),
 				"enable=yes",
-				"profile=private,domain",
+				"profile="+fwProfile,
 			)
 			platform.SetHidden(fwBds, true)
 			_ = fwBds.Run()

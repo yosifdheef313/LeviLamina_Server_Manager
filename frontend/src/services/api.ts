@@ -809,6 +809,13 @@ export const Api = {
     return this.getPlayitStatus();
   },
 
+  async refreshPlayitTunnel(serverId: string): Promise<PlayitStatus> {
+    if (getBackend()?.RefreshPlayitTunnel) {
+      return await getBackend().RefreshPlayitTunnel(serverId);
+    }
+    return this.getPlayitStatus();
+  },
+
   async startPlayitTunnel(serverId: string = ''): Promise<PlayitStatus> {
     if (serverId && getBackend()?.StartPlayitTunnelForServer) {
       return await getBackend().StartPlayitTunnelForServer(serverId);

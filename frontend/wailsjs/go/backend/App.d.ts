@@ -214,6 +214,8 @@ export function RefreshCurseForgeCatalog():Promise<models.CurseForgeUpdateReport
 
 export function RefreshMarketplaceDefinitions():Promise<models.MarketplaceUpdateReport>;
 
+export function RefreshPlayitTunnel(arg1:string):Promise<models.PlayitStatus>;
+
 export function RemoveAllowlistPlayer(arg1:string,arg2:string):Promise<void>;
 
 export function RemoveMod(arg1:string):Promise<void>;

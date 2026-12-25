@@ -57,6 +57,15 @@ func checkLoopbackExempt() bool {
 	return platform.CheckLoopbackExempt()
 }
 
+func serverHasNetherNetVersion(serverPath string) bool {
+	data, err := os.ReadFile(filepath.Join(serverPath, ".lip", "state.json"))
+	if err != nil {
+		return false
+	}
+	lower := strings.ToLower(string(data))
+	return strings.Contains(lower, "1.26.5") || strings.Contains(lower, "1.26.6") || strings.Contains(lower, "1.26.7") || strings.Contains(lower, "26.6") || strings.Contains(lower, "26.7")
+}
+
 func probeEndpoint(ctx context.Context, rawURL string) (int, error) {
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -256,7 +265,7 @@ func (e *Engine) Run(ctx context.Context, serverID, serverPath string) *models.D
 			port = props.GetInt("server-port", 19132)
 			port6 := props.GetInt("server-portv6", port+1)
 			transport := props.Get("transport", "")
-			if transport == "" || strings.EqualFold(transport, "nethernet") || port == port6 || port <= 0 || port > 65535 {
+			if transport == "" || (strings.EqualFold(transport, "nethernet") && !serverHasNetherNetVersion(serverPath)) || port == port6 || port <= 0 || port > 65535 {
 				add(models.DiagnosticCheck{
 					Code: "ERR_PROPS_INVALID", Category: "server",
 					Title: "server.properties Network Settings", Status: "warn",

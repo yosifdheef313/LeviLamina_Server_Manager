@@ -587,18 +587,30 @@ type JoinHealthReport struct {
 	PortIPv6           int      `json:"portIpv6"`
 	IsAdmin            bool     `json:"isAdmin"`
 	LanIP              string   `json:"lanIp,omitempty"`
+	NetworkProfile     string   `json:"networkProfile,omitempty"`
+	NetworkInterface   string   `json:"networkInterface,omitempty"`
+	IPv4Connectivity   string   `json:"ipv4Connectivity,omitempty"`
+	IPv6Connectivity   string   `json:"ipv6Connectivity,omitempty"`
+	ServerTransport    string   `json:"serverTransport,omitempty"`
 	VCRedistInstalled  bool     `json:"vcRedistInstalled"`
 	FixedIssues        []string `json:"fixedIssues"`
 	Warnings           []string `json:"warnings"`
 }
 
-// PlayitTunnelInfo represents a single tunnel reported live by playitd v2+ IPC.
+// PlayitTunnelInfo represents a single tunnel reported live by playitd v2+ IPC
+// enriched with exact allocation metadata from Playit's /agents/rundata API.
 type PlayitTunnelInfo struct {
-	ID             string `json:"id"`
-	DisplayAddress string `json:"displayAddress"`
-	Destination    string `json:"destination"`
-	IsDisabled     bool   `json:"isDisabled"`
-	DisabledReason string `json:"disabledReason,omitempty"`
+	ID              string `json:"id"`
+	DisplayAddress  string `json:"displayAddress"`
+	ExternalHost    string `json:"externalHost,omitempty"`
+	ExternalPort    int    `json:"externalPort,omitempty"`
+	ExternalPortEnd int    `json:"externalPortEnd,omitempty"`
+	TunnelType      string `json:"tunnelType,omitempty"`
+	Proto           string `json:"proto,omitempty"`
+	Destination     string `json:"destination"`
+	LocalPort       int    `json:"localPort,omitempty"`
+	IsDisabled      bool   `json:"isDisabled"`
+	DisabledReason  string `json:"disabledReason,omitempty"`
 }
 
 // PlayitStatus summarizes the managed Playit.gg UDP tunnel agent state.
@@ -622,6 +634,13 @@ type PlayitStatus struct {
 	Reconnecting     bool               `json:"reconnecting,omitempty"`
 	ReconnectAttempt int                `json:"reconnectAttempt,omitempty"`
 	MaxReconnects    int                `json:"maxReconnects,omitempty"`
+	NetworkProfile   string             `json:"networkProfile,omitempty"`
+	NetworkInterface string             `json:"networkInterface,omitempty"`
+	ServerTransport  string             `json:"serverTransport,omitempty"`
+	RelayReachable   *bool              `json:"relayReachable,omitempty"`
+	RelayPingMs      int                `json:"relayPingMs,omitempty"`
+	RelayVersion     string             `json:"relayVersion,omitempty"`
+	DiagSummary      string             `json:"diagSummary,omitempty"`
 	BytesIn          uint64             `json:"bytesIn"`
 	BytesOut         uint64             `json:"bytesOut"`
 	ActiveUDP        uint32             `json:"activeUdp"`

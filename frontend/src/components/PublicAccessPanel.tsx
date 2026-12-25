@@ -76,6 +76,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
   });
   const [busy, setBusy] = useState(false);
   const [retryingAutoSetup, setRetryingAutoSetup] = useState(false);
+  const [runningCheck, setRunningCheck] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [publicIP, setPublicIP] = useState<string>('');
@@ -173,6 +174,22 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSmartCheck = async () => {
+    setRunningCheck(true);
+    try {
+      const st = await Api.refreshPlayitTunnel(server.id);
+      setStatus(st);
+    } catch (err: any) {
+      showDialog({
+        title: 'Smart Check Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setRunningCheck(false);
     }
   };
 
@@ -479,23 +496,96 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                 </div>
               )}
 
+              {/* Smart Network & Compatibility Diagnostics Bar */}
+              {(status.networkProfile || status.diagSummary || status.relayReachable !== undefined) && (
+                <div className="p-3 rounded-xl bg-dark-900/80 border border-dark-750 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {status.networkProfile && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+                            /^public$/i.test(status.networkProfile)
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          }`}
+                        >
+                          Network: {status.networkProfile}
+                          {status.networkInterface ? ` (${status.networkInterface})` : ''}
+                        </span>
+                      )}
+                      {status.serverTransport && (
+                        <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
+                          Transport: {status.serverTransport}
+                        </span>
+                      )}
+                      {status.relayReachable === true && (
+                        <span className="px-2 py-0.5 rounded-full font-bold text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          Verified Live · {status.relayPingMs || 0} ms
+                          {status.relayVersion ? ` · BDS ${status.relayVersion}` : ''}
+                        </span>
+                      )}
+                      {status.relayReachable === false && localReady && (
+                        <span className="px-2 py-0.5 rounded-full font-bold text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          Relay Not Replying
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {status.networkProfile && /^public$/i.test(status.networkProfile) && (
+                        <button
+                          type="button"
+                          onClick={onFixNetwork}
+                          disabled={fixingNetwork}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/35 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <ShieldCheck size={11} />
+                          <span>{fixingNetwork ? 'Fixing...' : 'Fix Firewall'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleSmartCheck}
+                        disabled={runningCheck}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCw size={11} className={runningCheck ? 'animate-spin' : ''} />
+                        <span>{runningCheck ? 'Checking...' : 'Run Smart Check'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {status.diagSummary && (
+                    <div className="text-slate-300 leading-relaxed">{status.diagSummary}</div>
+                  )}
+                </div>
+              )}
+
               {/* Account Verification Warning */}
-              {status.state === 'online' && status.accountStatus && /guest|not.?verified/i.test(status.accountStatus) && (
+              {status.state === 'online' && status.accountStatus && /guest|not.?verified|unverified/i.test(status.accountStatus) && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
                   <div className="flex items-start gap-2 min-w-0">
                     <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
                     <span>
-                      Your Playit.gg account status is <strong>{status.accountStatus}</strong>. Verify your email in the Playit.gg dashboard so your tunnel stays active and friends can join.
+                      Your Playit.gg account status is <strong>{status.accountStatus}</strong>. Verify your email in the Playit.gg dashboard so your tunnel stays active and auto-setup works.
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openExternal(status.loginLink || 'https://playit.gg/account')}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 font-bold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer"
-                  >
-                    <span>Verify Account</span>
-                    <ExternalLink size={10} />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleSmartCheck}
+                      disabled={runningCheck}
+                      className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 border border-dark-700 text-slate-200 font-bold text-[10px] cursor-pointer"
+                    >
+                      {runningCheck ? 'Checking...' : 'Re-check'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openExternal(status.loginLink || 'https://playit.gg/account')}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Verify Account</span>
+                      <ExternalLink size={10} />
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -505,10 +595,13 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                   {status.tunnels.map((tun) => {
                     const rawAddr = (tun.displayAddress || '').trim();
                     const lastColon = rawAddr.lastIndexOf(':');
-                    const hostPart = lastColon > 0 ? rawAddr.slice(0, lastColon) : rawAddr;
-                    const portPart = lastColon > 0 ? rawAddr.slice(lastColon + 1) : '';
+                    const hostPart = (tun.externalHost || (lastColon > 0 ? rawAddr.slice(0, lastColon) : rawAddr)).trim();
+                    const portPart = tun.externalPort && tun.externalPort > 0
+                      ? String(tun.externalPort)
+                      : (lastColon > 0 ? rawAddr.slice(lastColon + 1) : '');
+                    const fullAddr = portPart ? `${hostPart}:${portPart}` : hostPart;
                     const destPortMatch = (tun.destination || '').match(/:(\d+)$/);
-                    const destPort = destPortMatch ? Number(destPortMatch[1]) : null;
+                    const destPort = tun.localPort && tun.localPort > 0 ? tun.localPort : (destPortMatch ? Number(destPortMatch[1]) : null);
                     const portMismatch = destPort !== null && destPort !== server.port;
 
                     return (
@@ -519,7 +612,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-mono text-[9px] font-bold">
-                              BEDROCK UDP
+                              {tun.tunnelType ? tun.tunnelType.toUpperCase() : 'BEDROCK UDP'}
                             </span>
                             <span className="text-[11px] text-slate-400 font-mono truncate">
                               → {tun.destination || localDest}
@@ -547,7 +640,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => copyText(rawAddr, `${tun.id}-full`)}
+                                onClick={() => copyText(fullAddr, `${tun.id}-full`)}
                                 className="px-2 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 text-slate-300 text-[10px] font-semibold border border-dark-700 flex items-center gap-1 cursor-pointer"
                               >
                                 {copiedKey === `${tun.id}-full` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
@@ -575,17 +668,21 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
 
                           <div className="p-2.5 rounded-lg bg-dark-950 border border-dark-750 flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="text-[9px] font-bold uppercase text-slate-500">Port (NOT 19132!)</div>
-                              <div className="font-mono font-bold text-xs text-cyan-400">{portPart || '19132'}</div>
+                              <div className="text-[9px] font-bold uppercase text-slate-500">
+                                {portPart && portPart !== '19132' ? 'Allocated Port (NOT 19132!)' : 'Port'}
+                              </div>
+                              <div className="font-mono font-bold text-xs text-cyan-400">{portPart || 'Run Smart Check'}</div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => copyText(portPart || '19132', `${tun.id}-port`)}
-                              className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/35 text-cyan-300 font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
-                            >
-                              {copiedKey === `${tun.id}-port` ? <Check size={12} /> : <Copy size={12} />}
-                              <span>{copiedKey === `${tun.id}-port` ? 'Copied' : 'Copy'}</span>
-                            </button>
+                            {portPart && (
+                              <button
+                                type="button"
+                                onClick={() => copyText(portPart, `${tun.id}-port`)}
+                                className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/35 text-cyan-300 font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                              >
+                                {copiedKey === `${tun.id}-port` ? <Check size={12} /> : <Copy size={12} />}
+                                <span>{copiedKey === `${tun.id}-port` ? 'Copied' : 'Copy'}</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 

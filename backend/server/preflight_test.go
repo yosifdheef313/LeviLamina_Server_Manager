@@ -45,3 +45,23 @@ func TestPreflightEngine_SanitizesPropertiesAndGeneratesFiles(t *testing.T) {
 		t.Errorf("expected permissions.json to be created")
 	}
 }
+
+func TestPreflightEngine_PreservesNetherNetOn12651Plus(t *testing.T) {
+	tempDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tempDir, ".lip"), 0755)
+	_ = os.WriteFile(filepath.Join(tempDir, ".lip", "state.json"), []byte(`{"game":"1.26.60.0"}`), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "server.properties"), []byte("server-name=Modern\ntransport=nethernet\nserver-port=19132\nserver-portv6=19133\n"), 0644)
+
+	pe := NewPreflightEngine()
+	report, err := pe.RunPreflight(tempDir, nil)
+	if err != nil {
+		t.Fatalf("RunPreflight failed: %v", err)
+	}
+	if report.ServerTransport != "nethernet" {
+		t.Fatalf("expected ServerTransport=nethernet preserved, got %q", report.ServerTransport)
+	}
+	props, _ := LoadProperties(tempDir)
+	if props.Get("transport", "") != "nethernet" {
+		t.Fatalf("expected server.properties transport=nethernet preserved, got %q", props.Get("transport", ""))
+	}
+}

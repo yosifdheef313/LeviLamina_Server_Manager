@@ -19,27 +19,49 @@ import (
 	"levilamina-server-manager/backend/security"
 )
 
-var bdsDownloadRegex = regexp.MustCompile(`https://www\.minecraft\.net/bedrockdedicatedserver/bin-win/bedrock-server-[0-9\.]+\.zip`)
+var bdsVersionRegex = regexp.MustCompile(`bedrock-server-([0-9\.]+)\.zip`)
 
-func resolveLatestBDSDownloadURL(ctx context.Context) string {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://www.minecraft.net/en-us/download/server/bedrock", nil)
+const mojangBDSLinksAPI = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links"
+
+// resolveLatestBDSDownloadURL queries Mojang's official JSON download API instead of
+// scraping minecraft.net HTML (which no longer embeds static download URLs).
+func resolveLatestBDSDownloadURL(ctx context.Context) (url string, version string) {
+	req, err := http.NewRequestWithContext(ctx, "GET", mojangBDSLinksAPI, nil)
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	client := &http.Client{Timeout: 10 * time.Second}
+	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	client := &http.Client{Timeout: 12 * time.Second}
 	resp, err := client.Do(req)
-	if err == nil && resp.StatusCode == http.StatusOK {
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err == nil {
-			match := bdsDownloadRegex.FindString(string(body))
-			if match != "" {
-				return match
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return "", ""
+	}
+	defer resp.Body.Close()
+
+	var payload struct {
+		Result struct {
+			Links []struct {
+				DownloadType string `json:"downloadType"`
+				DownloadURL  string `json:"downloadUrl"`
+			} `json:"links"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload); err != nil {
+		return "", ""
+	}
+	for _, l := range payload.Result.Links {
+		if l.DownloadType == "serverBedrockWindows" && strings.HasPrefix(l.DownloadURL, "https://") {
+			ver := ""
+			if m := bdsVersionRegex.FindStringSubmatch(l.DownloadURL); len(m) > 1 {
+				ver = m[1]
 			}
+			return l.DownloadURL, ver
 		}
 	}
-	return ""
+	return "", ""
 }
 
 type SetupProgressCallback func(step int, totalSteps int, percent int, status string)
@@ -85,43 +107,100 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 
 	totalSteps := 4
 
-	// ---------------- Step 1: Download Bedrock Dedicated Server ----------------
+	// ---------------- Step 1: Ensure Latest LIP First so `lip setup` can match BDS + LeviLamina ----------------
+	userHome, _ := os.UserHomeDir()
+	cacheDir := filepath.Join(userHome, ".llsm", "cache")
+
+	// Back up existing configuration files so setup never overwrites custom settings
+	var origPropsData, origWhitelistData, origPermissionsData []byte
+	if data, err := os.ReadFile(filepath.Join(serverPath, "server.properties")); err == nil && len(data) > 0 {
+		origPropsData = data
+	}
+	if data, err := os.ReadFile(filepath.Join(serverPath, "whitelist.json")); err == nil && len(data) > 0 {
+		origWhitelistData = data
+	}
+	if data, err := os.ReadFile(filepath.Join(serverPath, "permissions.json")); err == nil && len(data) > 0 {
+		origPermissionsData = data
+	}
+	restoreConfigs := func() {
+		if len(origPropsData) > 0 {
+			_ = os.WriteFile(filepath.Join(serverPath, "server.properties"), origPropsData, 0644)
+		}
+		if len(origWhitelistData) > 0 {
+			_ = os.WriteFile(filepath.Join(serverPath, "whitelist.json"), origWhitelistData, 0644)
+		}
+		if len(origPermissionsData) > 0 {
+			_ = os.WriteFile(filepath.Join(serverPath, "permissions.json"), origPermissionsData, 0644)
+		}
+	}
+
 	bdsExePath := filepath.Join(serverPath, "bedrock_server.exe")
 	bdsAlreadyPresent := false
 	if fi, err := os.Stat(bdsExePath); err == nil && fi.Size() > 10*1024*1024 {
 		bdsAlreadyPresent = true
 		progress(1, totalSteps, 25, "Bedrock Dedicated Server binary already present.")
 	} else {
-		progress(1, totalSteps, 10, "Downloading official Minecraft Bedrock Dedicated Server...")
+		progress(1, totalSteps, 10, "Preparing matched BDS + LeviLamina runtime...")
 	}
 
-	userHome, _ := os.UserHomeDir()
-	cacheDir := filepath.Join(userHome, ".llsm", "cache")
-	cacheZip := filepath.Join(cacheDir, "bds-cache.zip")
+	lipPath, lipErr := se.lipClient.EnsureLatestLip(ctx, serverPath, func(msg string) {
+		progress(1, totalSteps, 15, msg)
+	})
+	if lipPath != "" {
+		serverLip := filepath.Join(serverPath, lip.BinaryName())
+		if !strings.EqualFold(filepath.Clean(lipPath), filepath.Clean(serverLip)) {
+			if _, err := os.Stat(serverLip); os.IsNotExist(err) {
+				_ = copyFile(lipPath, serverLip)
+				_ = os.Chmod(serverLip, 0755)
+			}
+		}
+	}
+
+	// Fast, version-safe path: let LIP v0.50+ pick and install the newest BDS version
+	// that matches LeviLamina (prevents mismatched BDS 1.21.60 + LeviLamina 26.60.x).
+	if !bdsAlreadyPresent && lipErr == nil {
+		progress(1, totalSteps, 22, "Installing matched Bedrock Server + LeviLamina via LIP...")
+		setupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		res, sErr := se.lipClient.RunLipCommand(setupCtx, serverPath, "setup", "--loader", "levilamina", "--accept-eula", "-y")
+		cancel()
+		if sErr == nil && res != nil && res.Success {
+			if fi, err := os.Stat(bdsExePath); err == nil && fi.Size() > 10*1024*1024 {
+				bdsAlreadyPresent = true
+				restoreConfigs()
+				progress(2, totalSteps, 60, "Matched BDS and LeviLamina installed cleanly via LIP.")
+			}
+		}
+	}
 
 	var bdsData []byte
 
 	if !bdsAlreadyPresent {
-		// Fast Path 1: Check local disk cache
-		if fi, err := os.Stat(cacheZip); err == nil && fi.Size() > 20*1024*1024 {
-			if data, err := os.ReadFile(cacheZip); err == nil {
-				if _, zErr := zip.NewReader(bytes.NewReader(data), int64(len(data))); zErr == nil {
-					bdsData = data
-					progress(1, totalSteps, 25, "Loaded Bedrock Dedicated Server from local cache.")
+		dynamicURL, dynamicVer := resolveLatestBDSDownloadURL(ctx)
+		versionedCache := filepath.Join(cacheDir, "bds-cache.zip")
+		if dynamicVer != "" {
+			versionedCache = filepath.Join(cacheDir, "bds-"+dynamicVer+".zip")
+		}
+
+		// Fast Path 1: Reuse local cache ONLY if it matches the resolved latest version.
+		if dynamicVer != "" {
+			if fi, err := os.Stat(versionedCache); err == nil && fi.Size() > 20*1024*1024 {
+				if data, err := os.ReadFile(versionedCache); err == nil {
+					if _, zErr := zip.NewReader(bytes.NewReader(data), int64(len(data))); zErr == nil {
+						bdsData = data
+						progress(1, totalSteps, 25, fmt.Sprintf("Loaded BDS v%s from local cache.", dynamicVer))
+					}
 				}
 			}
 		}
 
-		// Fast Path 2: Download with strict validation if not cached
+		// Fast Path 2: Download from Mojang's official JSON API URL first.
 		if len(bdsData) == 0 {
-			bdsUrls := make([]string, 0, 3)
-			if dynamicUrl := resolveLatestBDSDownloadURL(ctx); dynamicUrl != "" {
-				bdsUrls = append(bdsUrls, dynamicUrl)
+			bdsUrls := make([]string, 0, 2)
+			if dynamicURL != "" {
+				bdsUrls = append(bdsUrls, dynamicURL)
+			} else {
+				bdsUrls = append(bdsUrls, "https://www.minecraft.net/bedrockdedicatedserver/bin-win/bedrock-server-1.21.60.10.zip")
 			}
-			bdsUrls = append(bdsUrls,
-				"https://www.minecraft.net/bedrockdedicatedserver/bin-win/bedrock-server-1.21.60.10.zip",
-				"https://www.minecraft.net/bedrockdedicatedserver/bin-win/bedrock-server-1.21.50.07.zip",
-			)
 
 			client := &http.Client{Timeout: 90 * time.Second}
 			for _, url := range bdsUrls {
@@ -129,18 +208,17 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 				if err != nil {
 					continue
 				}
-				req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+				req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
 
 				resp, err := client.Do(req)
 				if err == nil && resp.StatusCode == http.StatusOK {
 					data, readErr := io.ReadAll(resp.Body)
 					resp.Body.Close()
 					if readErr == nil && len(data) > 20*1024*1024 {
-						// Validate zip integrity before accepting
 						if _, zErr := zip.NewReader(bytes.NewReader(data), int64(len(data))); zErr == nil {
 							bdsData = data
 							_ = os.MkdirAll(cacheDir, 0755)
-							_ = os.WriteFile(cacheZip, data, 0644)
+							_ = os.WriteFile(versionedCache, data, 0644)
 							break
 						}
 					}
@@ -161,33 +239,11 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 			return fmt.Errorf("failed to read BDS archive: %w", err)
 		}
 
-		// Back up existing configuration files so BDS extraction doesn't overwrite custom settings
-		var origPropsData, origWhitelistData, origPermissionsData []byte
-		if data, err := os.ReadFile(filepath.Join(serverPath, "server.properties")); err == nil && len(data) > 0 {
-			origPropsData = data
-		}
-		if data, err := os.ReadFile(filepath.Join(serverPath, "whitelist.json")); err == nil && len(data) > 0 {
-			origWhitelistData = data
-		}
-		if data, err := os.ReadFile(filepath.Join(serverPath, "permissions.json")); err == nil && len(data) > 0 {
-			origPermissionsData = data
-		}
-
 		// Extract safely, allowing binaries (.exe, .dll) for the server itself
 		if err := security.ExtractZipSafely(zr, serverPath, 2*1024*1024*1024, true); err != nil {
 			return fmt.Errorf("failed to extract BDS files: %w", err)
 		}
-
-		// Restore custom properties and files so Mojang defaults never overwrite user configuration
-		if len(origPropsData) > 0 {
-			_ = os.WriteFile(filepath.Join(serverPath, "server.properties"), origPropsData, 0644)
-		}
-		if len(origWhitelistData) > 0 {
-			_ = os.WriteFile(filepath.Join(serverPath, "whitelist.json"), origWhitelistData, 0644)
-		}
-		if len(origPermissionsData) > 0 {
-			_ = os.WriteFile(filepath.Join(serverPath, "permissions.json"), origPermissionsData, 0644)
-		}
+		restoreConfigs()
 	} else {
 		return fmt.Errorf("ERR_BDS_MISSING: could not download Bedrock Dedicated Server from network. Check your internet connection and retry")
 	}
@@ -235,20 +291,22 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 		}
 	}
 
-	// ---------------- Step 4: Ensure Latest LIP Package Manager (Mandatory) ----------------
-	progress(4, totalSteps, 85, "Ensuring latest LIP package manager is installed and up to date...")
-	lipPath, lipErr := se.lipClient.EnsureLatestLip(ctx, serverPath, func(msg string) {
-		progress(4, totalSteps, 87, msg)
-	})
+	// ---------------- Step 4: Verify LIP Package Manager (Mandatory) ----------------
 	if lipErr != nil {
-		return fmt.Errorf("ERR_LIP_MISSING: failed to install or update mandatory LIP CLI: %w", lipErr)
-	}
-	if lipPath != "" {
-		serverLip := filepath.Join(serverPath, lip.BinaryName())
-		if !strings.EqualFold(filepath.Clean(lipPath), filepath.Clean(serverLip)) {
-			if _, err := os.Stat(serverLip); os.IsNotExist(err) {
-				_ = copyFile(lipPath, serverLip)
-				_ = os.Chmod(serverLip, 0755)
+		progress(4, totalSteps, 85, "Ensuring latest LIP package manager is installed and up to date...")
+		lipPath, lipErr = se.lipClient.EnsureLatestLip(ctx, serverPath, func(msg string) {
+			progress(4, totalSteps, 87, msg)
+		})
+		if lipErr != nil {
+			return fmt.Errorf("ERR_LIP_MISSING: failed to install or update mandatory LIP CLI: %w", lipErr)
+		}
+		if lipPath != "" {
+			serverLip := filepath.Join(serverPath, lip.BinaryName())
+			if !strings.EqualFold(filepath.Clean(lipPath), filepath.Clean(serverLip)) {
+				if _, err := os.Stat(serverLip); os.IsNotExist(err) {
+					_ = copyFile(lipPath, serverLip)
+					_ = os.Chmod(serverLip, 0755)
+				}
 			}
 		}
 	}
@@ -299,7 +357,7 @@ func (se *ServerSetupEngine) AutomateServerSetup(ctx context.Context, serverPath
 			_ = os.MkdirAll(worldDir, 0755)
 			_ = os.WriteFile(filepath.Join(worldDir, "levelname.txt"), []byte(targetWorld), 0644)
 		}
-		if props.Get("transport", "") == "" || strings.EqualFold(props.Get("transport", ""), "nethernet") {
+		if props.Get("transport", "") == "" || (strings.EqualFold(props.Get("transport", ""), "nethernet") && !serverUsesNativeNetherNet(serverPath)) {
 			props.Set("transport", "raknet")
 		}
 		if props.Get("allow-cheats", "") == "" {
@@ -335,12 +393,21 @@ func (se *ServerSetupEngine) findLatestLeviLaminaAsset(ctx context.Context) (str
 		return "", err
 	}
 
+	// Prefer server-release-windows-x64.zip over debug builds.
+	var fallback string
 	for _, a := range rel.Assets {
 		name := strings.ToLower(a.Name)
-		// Look for server release windows zip
 		if strings.Contains(name, "server") && strings.Contains(name, "windows") && strings.HasSuffix(name, ".zip") {
-			return a.BrowserDownloadURL, nil
+			if strings.Contains(name, "release") {
+				return a.BrowserDownloadURL, nil
+			}
+			if fallback == "" {
+				fallback = a.BrowserDownloadURL
+			}
 		}
+	}
+	if fallback != "" {
+		return fallback, nil
 	}
 
 	if len(rel.Assets) > 0 {
