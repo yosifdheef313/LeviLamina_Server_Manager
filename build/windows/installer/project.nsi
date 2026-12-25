@@ -17,7 +17,7 @@ ManifestDPIAware true
 !define INFO_PROJECTNAME    "LeviLaminaServerManager"
 !define INFO_COMPANYNAME    "yosifdheef313"
 !define INFO_PRODUCTNAME    "LeviLamina Server Manager"
-!define INFO_PRODUCTVERSION "1.1.1"
+!define INFO_PRODUCTVERSION "1.2.1"
 !define INFO_COPYRIGHT      "Copyright 2026 yosifdheef313"
 !define PRODUCT_EXECUTABLE  "LeviLaminaServerManager.exe"
 !define UNINST_KEY_NAME     "LeviLaminaServerManager"
@@ -224,9 +224,14 @@ UninstPage custom  un.FinishPage
 
 !macro AdvancePage
     GetDlgItem $0 $HWNDPARENT 1
-    ShowWindow $0 1
     EnableWindow $0 1
     SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+!macroend
+
+!macro CancelWizard
+    GetDlgItem $0 $HWNDPARENT 2
+    EnableWindow $0 1
+    SendMessage $HWNDPARENT ${WM_COMMAND} 2 0
 !macroend
 
 !macro BackPage
@@ -311,11 +316,23 @@ FunctionEnd
 
 Function pg.OnClose
     MessageBox MB_YESNO|MB_ICONQUESTION "Cancel the installation?" IDNO pg.OnClose_No
-    ShowWindow $HWNDPARENT 0
-    SendMessage $HWNDPARENT 0x0010 0 0 ; WM_CLOSE
-    Quit
-    System::Call 'kernel32::ExitProcess(i 0)'
+    ${NSD_KillTimer} pg.WelcomeTimer
+    ${NSD_KillTimer} pg.OptionsTimer
+    ${NSD_KillTimer} pg.DirectoryTimer
+    ${NSD_KillTimer} pg.InstallingProgressTimer
+    ${NSD_KillTimer} pg.InstallingHoverTimer
+    ${NSD_KillTimer} pg.FinishTimer
+    !insertmacro CancelWizard
     pg.OnClose_No:
+FunctionEnd
+
+Function .onUserAbort
+    ${NSD_KillTimer} pg.WelcomeTimer
+    ${NSD_KillTimer} pg.OptionsTimer
+    ${NSD_KillTimer} pg.DirectoryTimer
+    ${NSD_KillTimer} pg.InstallingProgressTimer
+    ${NSD_KillTimer} pg.InstallingHoverTimer
+    ${NSD_KillTimer} pg.FinishTimer
 FunctionEnd
 
 Function pg.OnMinimize
@@ -1061,14 +1078,8 @@ Function pg.FinishTimer
     System::Free $0
     System::Call "user32::WindowFromPoint(i r1, i r2) i .r3"
 
-    # FinishBtn
+    # FinishBtn (clicks handled cleanly by NSD_OnClick, never recursively inside a timer)
     ${If} $3 == $page.FinishBtn
-        System::Call 'user32::GetAsyncKeyState(i 1) i.r4'
-        IntOp $4 $4 & 0x8000
-        ${If} $4 != 0
-            Call pg.OnFinish
-            Return
-        ${EndIf}
         ${If} $hov.finBtn != "1"
             StrCpy $hov.finBtn "1"
             ${NSD_FreeImage} $page.FinishRef
@@ -1193,18 +1204,13 @@ Function pg.OnFinish
         IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 +2
             ExecShell "open" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     ${EndIf}
-    ShowWindow $HWNDPARENT 0
-    SendMessage $HWNDPARENT 0x0010 0 0 ; WM_CLOSE
-    Quit
-    System::Call 'kernel32::ExitProcess(i 0)'
+    ; Advance past the final page so NSIS exits cleanly, cleans up $PLUGINSDIR, and never hangs as a zombie.
+    !insertmacro AdvancePage
 FunctionEnd
 
 Function pg.OnFinishClose
     ${NSD_KillTimer} pg.FinishTimer
-    ShowWindow $HWNDPARENT 0
-    SendMessage $HWNDPARENT 0x0010 0 0 ; WM_CLOSE
-    Quit
-    System::Call 'kernel32::ExitProcess(i 0)'
+    !insertmacro AdvancePage
 FunctionEnd
 
 Function pg.FinishLeave
@@ -1237,17 +1243,15 @@ Section
     !insertmacro wails.associateCustomProtocols
     !insertmacro wails.writeUninstaller
     WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\appicon.ico"
-    WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\appicon.ico"
+    WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
 SectionEnd
 
 # ─── Uninstaller ─────────────────────────────────────────────────────────────
 
 Function un.onInit
-    # Kill any running server or manager processes immediately on uninstaller startup
-    nsExec::Exec 'cmd.exe /c taskkill /F /T /IM bedrock_server_mod.exe /IM bedrock_server.exe /IM LeviLaminaServerManager.exe /IM levilamina-server-manager.exe 2>nul'
-
-    StrCpy $un.RemoveServers ${BST_CHECKED}
-    StrCpy $un.RemoveData    ${BST_CHECKED}
+    # Default destructive cleanup checkboxes to UNCHECKED so user worlds/settings are never wiped accidentally.
+    StrCpy $un.RemoveServers ${BST_UNCHECKED}
+    StrCpy $un.RemoveData    ${BST_UNCHECKED}
     InitPluginsDir
     File "/oname=$PLUGINSDIR\ui_bg_uninst.bmp"        "ui_bg_uninst.bmp"
     File "/oname=$PLUGINSDIR\ui_bg_uninst_prog.bmp"   "ui_bg_uninst_prog.bmp"
@@ -1452,9 +1456,19 @@ FunctionEnd
 
 Function un.CancelUninstall
     MessageBox MB_YESNO|MB_ICONQUESTION "Cancel the uninstallation?" IDNO un.Cancel_No
-    SendMessage $HWNDPARENT 0x0010 0 0 ; WM_CLOSE
-    Quit
+    ${NSD_KillTimer} un.CleanOptionsTimer
+    ${NSD_KillTimer} un.UninstallingProgressTimer
+    ${NSD_KillTimer} un.UninstallingHoverTimer
+    ${NSD_KillTimer} un.FinishTimer
+    !insertmacro CancelWizard
     un.Cancel_No:
+FunctionEnd
+
+Function un.onUserAbort
+    ${NSD_KillTimer} un.CleanOptionsTimer
+    ${NSD_KillTimer} un.UninstallingProgressTimer
+    ${NSD_KillTimer} un.UninstallingHoverTimer
+    ${NSD_KillTimer} un.FinishTimer
 FunctionEnd
 
 Function un.CleanOptionsPageLeave
@@ -1689,6 +1703,7 @@ Function un.FinishTimer
 FunctionEnd
 
 Function un.FinishPage
+    !insertmacro MakeCustomWindow
     nsDialogs::Create 1018
     Pop $un.Dialog
     ${If} $un.Dialog == error
@@ -1751,10 +1766,8 @@ Function un.OnFinishClose
     ${NSD_FreeImage} $un.FinRef
     ${NSD_SetImage} $un.FinBtn "$PLUGINSDIR\ui_btn_finish_p.bmp" $un.FinRef
     Sleep 120
-    ShowWindow $HWNDPARENT 0
-    SendMessage $HWNDPARENT 0x0010 0 0 ; WM_CLOSE
-    Quit
-    System::Call 'kernel32::ExitProcess(i 0)'
+    ; Advance past the final uninstall page so NSIS exits cleanly and deletes $PLUGINSDIR.
+    !insertmacro AdvancePage
 FunctionEnd
 
 # ─── Uninstall Section ────────────────────────────────────────────────────────
@@ -1764,7 +1777,8 @@ Section "uninstall"
     SetOutPath "$TEMP"
     !insertmacro wails.setShellContext
 
-    nsExec::Exec 'cmd.exe /c taskkill /F /T /IM bedrock_server_mod.exe /IM bedrock_server.exe /IM LeviLaminaServerManager.exe /IM levilamina-server-manager.exe 2>nul'
+    ; Only stop the Server Manager UI itself (never kill unrelated Bedrock servers globally).
+    nsExec::Exec 'cmd.exe /c taskkill /F /T /IM LeviLaminaServerManager.exe /IM levilamina-server-manager.exe 2>nul'
 
     ${If} $un.RemoveServers == ${BST_CHECKED}
         RMDir /r /REBOOTOK "C:\MinecraftServers"
@@ -1792,6 +1806,7 @@ Section "uninstall"
     SetOutPath "$TEMP"
     Delete "$INSTDIR\appicon.ico"
     !insertmacro wails.deleteUninstaller
+    DeleteRegKey HKCU "${UNINST_KEY}"
 
     RMDir /r /REBOOTOK "$INSTDIR\${PRODUCT_EXECUTABLE}.WebView2"
     RMDir /r /REBOOTOK "$INSTDIR"

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
+### Fixed
+
+- **Installer & Uninstaller Zombie Process**: Fixed `project.nsi` exit handlers (`pg.OnClose`, `pg.OnFinish`, `pg.OnFinishClose`, `un.CancelUninstall`, `un.OnFinishClose`) that previously hid the window and sent `WM_CLOSE` while `IDCANCEL` was disabled, leaving invisible installer/uninstaller processes locking the `.exe`. Replaced with clean `AdvancePage` / `CancelWizard` transitions, added `.onUserAbort` / `un.onUserAbort` timer cleanup, and removed recursive `GetAsyncKeyState` polling inside `pg.FinishTimer`.
+- **Invisible Uninstall Finish Page**: Restored window visibility via `MakeCustomWindow` at the start of `un.FinishPage` after `un.InstFilesShow` hides it.
+- **Uninstaller Safety & Metadata**: Bumped `INFO_PRODUCTVERSION` to `1.2.1`, defaulted destructive server/data removal checkboxes to unchecked, stopped killing unrelated `bedrock_server.exe` / `bedrock_server_mod.exe` processes globally, removed orphan `HKCU` `DisplayIcon` write on `HKLM` installs (while cleaning any leftover `HKCU` key during uninstall), and added `InstallLocation` to `HKLM`.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added
@@ -72,7 +80,8 @@ The first public release of LeviLamina Server Manager!
 - Windows Job Object integration to keep child server processes tied to the manager and prevent orphaned background tasks.
 - Multilingual support including English and Arabic.
 
-[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/yosifdheef313/LeviLamina_Server_Manager/compare/v1.0.0...v1.1.0
