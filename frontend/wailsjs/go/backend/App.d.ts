@@ -80,6 +80,8 @@ export function EnableMod(arg1:string):Promise<void>;
 
 export function EnsureLipReady(arg1:string):Promise<models.LipStatus>;
 
+export function EnsurePlayitTunnel(arg1:string):Promise<models.PlayitStatus>;
+
 export function ExitApp():Promise<void>;
 
 export function ExportAddon(arg1:string,arg2:string):Promise<string>;
@@ -206,6 +208,8 @@ export function PruneBackups(arg1:string,arg2:number):Promise<number>;
 
 export function PurgeDownloadedCache():Promise<void>;
 
+export function ReconnectPlayitTunnel(arg1:string):Promise<models.PlayitStatus>;
+
 export function RefreshCurseForgeCatalog():Promise<models.CurseForgeUpdateReport>;
 
 export function RefreshMarketplaceDefinitions():Promise<models.MarketplaceUpdateReport>;
@@ -254,6 +258,8 @@ export function SetExtensionEnabled(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetPlayerPermission(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function SetPlayitTargetPort(arg1:string):Promise<models.PlayitStatus>;
+
 export function SetPreference(arg1:string,arg2:string):Promise<void>;
 
 export function SetServerMemoryLimit(arg1:string,arg2:number):Promise<void>;
@@ -261,6 +267,8 @@ export function SetServerMemoryLimit(arg1:string,arg2:number):Promise<void>;
 export function Shutdown(arg1:context.Context):Promise<void>;
 
 export function StartPlayitTunnel():Promise<models.PlayitStatus>;
+
+export function StartPlayitTunnelForServer(arg1:string):Promise<models.PlayitStatus>;
 
 export function StartServer(arg1:string):Promise<void>;
 

@@ -603,20 +603,28 @@ type PlayitTunnelInfo struct {
 
 // PlayitStatus summarizes the managed Playit.gg UDP tunnel agent state.
 type PlayitStatus struct {
-	State          string             `json:"state"` // "stopped", "downloading", "starting", "needs_claim", "connecting", "online", "error"
-	Installed      bool               `json:"installed"`
-	HasSecret      bool               `json:"hasSecret"`
-	AgentVersion   string             `json:"agentVersion,omitempty"`
-	AccountStatus  string             `json:"accountStatus,omitempty"`
-	ClaimURL       string             `json:"claimUrl,omitempty"`
-	ClaimCode      string             `json:"claimCode,omitempty"`
-	LoginLink      string             `json:"loginLink,omitempty"`
-	Message        string             `json:"message,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	Tunnels        []PlayitTunnelInfo `json:"tunnels"`
-	BytesIn        uint64             `json:"bytesIn"`
-	BytesOut       uint64             `json:"bytesOut"`
-	ActiveUDP      uint32             `json:"activeUdp"`
-	ActiveTCP      uint32             `json:"activeTcp"`
-	UpdatedAt      string             `json:"updatedAt,omitempty"`
+	State            string             `json:"state"` // "stopped", "downloading", "starting", "needs_claim", "connecting", "online", "error"
+	Installed        bool               `json:"installed"`
+	HasSecret        bool               `json:"hasSecret"`
+	AgentVersion     string             `json:"agentVersion,omitempty"`
+	AccountStatus    string             `json:"accountStatus,omitempty"`
+	ClaimURL         string             `json:"claimUrl,omitempty"`
+	ClaimCode        string             `json:"claimCode,omitempty"`
+	LoginLink        string             `json:"loginLink,omitempty"`
+	Message          string             `json:"message,omitempty"`
+	Error            string             `json:"error,omitempty"`
+	Tunnels          []PlayitTunnelInfo `json:"tunnels"`
+	PendingTunnels   int                `json:"pendingTunnels,omitempty"`
+	TargetPort       int                `json:"targetPort,omitempty"`
+	LocalServerReady bool               `json:"localServerReady"`
+	AutoSetupState   string             `json:"autoSetupState,omitempty"` // "", "working", "created", "exists", "needs_verification", "manual_required", "failed"
+	AutoSetupMessage string             `json:"autoSetupMessage,omitempty"`
+	Reconnecting     bool               `json:"reconnecting,omitempty"`
+	ReconnectAttempt int                `json:"reconnectAttempt,omitempty"`
+	MaxReconnects    int                `json:"maxReconnects,omitempty"`
+	BytesIn          uint64             `json:"bytesIn"`
+	BytesOut         uint64             `json:"bytesOut"`
+	ActiveUDP        uint32             `json:"activeUdp"`
+	ActiveTCP        uint32             `json:"activeTcp"`
+	UpdatedAt        string             `json:"updatedAt,omitempty"`
 }

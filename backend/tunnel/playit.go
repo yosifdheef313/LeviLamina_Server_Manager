@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -24,11 +25,13 @@ import (
 )
 
 const (
-	playitReleaseAPI  = "https://api.github.com/repos/playit-cloud/playit-agent/releases/latest"
-	playitAPIBase     = "https://api.playit.gg"
-	playitIPCVersion  = 3
-	publicIPIfURL     = "https://api.ipify.org"
-	maxBinarySizeByte = 64 * 1024 * 1024
+	playitReleaseAPI    = "https://api.github.com/repos/playit-cloud/playit-agent/releases/latest"
+	playitAPIBase       = "https://api.playit.gg"
+	playitIPCVersion    = 3
+	publicIPIfURL       = "https://api.ipify.org"
+	maxBinarySizeByte   = 64 * 1024 * 1024
+	defaultBedrockPort  = 19132
+	maxPlayitReconnects = 5
 )
 
 type ghRelease struct {
@@ -47,16 +50,29 @@ type ghAsset struct {
 // playitd / playit v2+ binaries via native JSON-lines IPC over stdio (no Windows
 // service installation required, and playitd exits automatically when stdin closes).
 type PlayitManager struct {
-	mu          sync.Mutex
-	llsmDir     string
-	httpClient  *http.Client
-	status      models.PlayitStatus
-	emit        func(models.PlayitStatus)
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	cancelRun   context.CancelFunc
-	claimCancel context.CancelFunc
-	reqSeq      atomic.Uint64
+	mu                     sync.Mutex
+	llsmDir                string
+	apiBase                string
+	httpClient             *http.Client
+	status                 models.PlayitStatus
+	emit                   func(models.PlayitStatus)
+	openBrowser            func(string)
+	cmd                    *exec.Cmd
+	stdin                  io.WriteCloser
+	cancelRun              context.CancelFunc
+	claimCancel            context.CancelFunc
+	reconnectCancel        context.CancelFunc
+	probeCancel            context.CancelFunc
+	reqSeq                 atomic.Uint64
+	targetPort             int
+	wantRunning            bool
+	fatalStop              bool
+	reconnectAttempt       int
+	agentSecret            string
+	pendingSecret          string
+	autoCreateAttempted    bool
+	autoCreateRunning      bool
+	lastAutoOpenedClaimURL string
 }
 
 func NewPlayitManager(llsmDir string) *PlayitManager {
@@ -66,12 +82,16 @@ func NewPlayitManager(llsmDir string) *PlayitManager {
 	}
 	m := &PlayitManager{
 		llsmDir: llsmDir,
+		apiBase: playitAPIBase,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
+		targetPort: defaultBedrockPort,
 		status: models.PlayitStatus{
-			State:   "stopped",
-			Tunnels: []models.PlayitTunnelInfo{},
+			State:         "stopped",
+			Tunnels:       []models.PlayitTunnelInfo{},
+			TargetPort:    defaultBedrockPort,
+			MaxReconnects: maxPlayitReconnects,
 		},
 	}
 	m.refreshDiskFlagsLocked()
@@ -82,6 +102,126 @@ func (m *PlayitManager) SetListener(fn func(models.PlayitStatus)) {
 	m.mu.Lock()
 	m.emit = fn
 	m.mu.Unlock()
+}
+
+// SetBrowserOpener registers a callback invoked once per newly generated claim URL.
+func (m *PlayitManager) SetBrowserOpener(fn func(url string)) {
+	m.mu.Lock()
+	m.openBrowser = fn
+	m.mu.Unlock()
+}
+
+func normalizePort(port int) int {
+	if port <= 0 || port > 65535 {
+		return defaultBedrockPort
+	}
+	return port
+}
+
+// SetTargetPort updates the local Bedrock UDP port monitored and used for tunnel auto-setup.
+func (m *PlayitManager) SetTargetPort(port int) models.PlayitStatus {
+	port = normalizePort(port)
+	ready := isUDPPortInUse(port)
+	m.mu.Lock()
+	changed := m.targetPort != port || m.status.TargetPort != port || m.status.LocalServerReady != ready
+	m.targetPort = port
+	m.status.TargetPort = port
+	m.status.LocalServerReady = ready
+	if changed {
+		m.publishLocked()
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	return snap
+}
+
+func (m *PlayitManager) getTargetPort() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return normalizePort(m.targetPort)
+}
+
+// isUDPPortInUse probes whether a local server is actively bound to the given UDP port.
+// Sockets created for probing are closed immediately so the game server is never blocked.
+func isUDPPortInUse(port int) bool {
+	port = normalizePort(port)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		return true
+	}
+	_ = conn.Close()
+	// Also probe 0.0.0.0 in case the OS permits binding loopback alongside a wildcard socket.
+	connAll, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: port})
+	if err != nil {
+		return true
+	}
+	_ = connAll.Close()
+	return false
+}
+
+// parsePlayitSecretFile extracts the agent secret from playit.toml without logging or exposing it.
+func parsePlayitSecretFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(strings.ToLower(line[:eq]))
+		if key != "secret_key" && key != "secret" {
+			continue
+		}
+		val := strings.TrimSpace(line[eq+1:])
+		val = strings.Trim(val, `"'`)
+		if val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func (m *PlayitManager) loadSecretLocked() string {
+	if m.agentSecret != "" {
+		return m.agentSecret
+	}
+	if sec := parsePlayitSecretFile(m.secretPath()); sec != "" {
+		m.agentSecret = sec
+		return sec
+	}
+	return ""
+}
+
+func isUnverifiedAccountStatus(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" {
+		return false
+	}
+	return strings.Contains(s, "guest") || strings.Contains(s, "not-verified") || strings.Contains(s, "not_verified") || strings.Contains(s, "unverified")
+}
+
+func reconnectDelay(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return 2 * time.Second
+	case 2:
+		return 4 * time.Second
+	case 3:
+		return 8 * time.Second
+	case 4:
+		return 15 * time.Second
+	default:
+		return 30 * time.Second
+	}
 }
 
 func (m *PlayitManager) binDir() string { return filepath.Join(m.llsmDir, "bin") }
@@ -129,9 +269,14 @@ func (m *PlayitManager) publishLocked() {
 }
 
 func (m *PlayitManager) GetStatus() models.PlayitStatus {
+	port := m.getTargetPort()
+	ready := isUDPPortInUse(port)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.refreshDiskFlagsLocked()
+	m.status.TargetPort = port
+	m.status.LocalServerReady = ready
+	m.status.MaxReconnects = maxPlayitReconnects
 	return m.snapshotLocked()
 }
 
@@ -300,14 +445,45 @@ func (m *PlayitManager) EnsureInstalled(ctx context.Context) error {
 }
 
 // Start ensures Playit binaries are present, spawns playitd over stdio IPC, and
-// automatically starts the browser claim flow if no agent secret is saved yet.
+// automatically links the account / provisions a Bedrock UDP tunnel.
 func (m *PlayitManager) Start() (models.PlayitStatus, error) {
+	return m.StartForPort(m.getTargetPort())
+}
+
+// StartForPort starts the Playit.gg tunnel targeting the specified local Bedrock UDP port.
+func (m *PlayitManager) StartForPort(port int) (models.PlayitStatus, error) {
+	port = normalizePort(port)
+	ready := isUDPPortInUse(port)
+
 	m.mu.Lock()
+	m.targetPort = port
+	m.status.TargetPort = port
+	m.status.LocalServerReady = ready
+	m.status.MaxReconnects = maxPlayitReconnects
+	m.wantRunning = true
+	m.fatalStop = false
+
 	if m.cmd != nil && m.cmd.Process != nil {
+		needEnsure := m.status.State == "online" && len(m.status.Tunnels) == 0 && m.status.PendingTunnels == 0 && !m.autoCreateAttempted && !m.autoCreateRunning && !isUnverifiedAccountStatus(m.status.AccountStatus)
+		m.publishLocked()
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
+		if needEnsure {
+			go m.ensureBedrockTunnel(port, false)
+		}
 		return snap, nil
 	}
+
+	if m.reconnectCancel != nil {
+		m.reconnectCancel()
+		m.reconnectCancel = nil
+	}
+	m.reconnectAttempt = 0
+	m.status.Reconnecting = false
+	m.status.ReconnectAttempt = 0
+	m.autoCreateAttempted = false
+	m.status.AutoSetupState = ""
+	m.status.AutoSetupMessage = ""
 	m.status.State = "starting"
 	m.status.Error = ""
 	m.status.Message = "Preparing Playit.gg tunnel..."
@@ -318,6 +494,7 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 	if err := m.EnsureInstalled(dlCtx); err != nil {
 		dlCancel()
 		m.mu.Lock()
+		m.wantRunning = false
 		m.status.State = "error"
 		m.status.Error = err.Error()
 		m.status.Message = "Failed to install Playit.gg agent"
@@ -332,6 +509,51 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 		return m.GetStatus(), err
 	}
 
+	return m.spawnDaemon(false)
+}
+
+// Reconnect cleanly restarts playitd and resets auto-reconnect and tunnel setup guards.
+func (m *PlayitManager) Reconnect(port int) (models.PlayitStatus, error) {
+	_ = m.Stop()
+	return m.StartForPort(port)
+}
+
+func (m *PlayitManager) startPortProbeLocked() {
+	if m.probeCancel != nil {
+		return
+	}
+	probeCtx, cancel := context.WithCancel(context.Background())
+	m.probeCancel = cancel
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-probeCtx.Done():
+				return
+			case <-ticker.C:
+				port := m.getTargetPort()
+				ready := isUDPPortInUse(port)
+				m.mu.Lock()
+				if m.status.LocalServerReady != ready || m.status.TargetPort != port {
+					m.status.LocalServerReady = ready
+					m.status.TargetPort = port
+					m.publishLocked()
+				}
+				m.mu.Unlock()
+			}
+		}
+	}()
+}
+
+func (m *PlayitManager) stopPortProbeLocked() {
+	if m.probeCancel != nil {
+		m.probeCancel()
+		m.probeCancel = nil
+	}
+}
+
+func (m *PlayitManager) spawnDaemon(isReconnect bool) (models.PlayitStatus, error) {
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	cmd := hiddenCmd(runCtx, m.daemonPath(), "--ipc", "stdio", "--secret-path", m.secretPath())
 	stdin, err := cmd.StdinPipe()
@@ -359,6 +581,7 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 		m.status.State = "error"
 		m.status.Error = fmt.Sprintf("ERR_TUNNEL_START: %v", err)
 		m.status.Message = "Failed to launch playitd"
+		m.status.Reconnecting = false
 		m.publishLocked()
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
@@ -370,42 +593,92 @@ func (m *PlayitManager) Start() (models.PlayitStatus, error) {
 	m.stdin = stdin
 	m.cancelRun = cancelRun
 	m.status.State = "connecting"
-	m.status.Error = ""
-	m.status.Message = "Connecting to Playit.gg..."
+	if !isReconnect {
+		m.status.Error = ""
+		m.status.Message = "Connecting to Playit.gg..."
+	} else {
+		m.status.Message = fmt.Sprintf("Reconnecting to Playit.gg (attempt %d/%d)...", m.reconnectAttempt, maxPlayitReconnects)
+	}
+	m.startPortProbeLocked()
 	m.publishLocked()
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
 	go m.readLoop(cmd, stdout)
 	go m.readStderr(cmd, stderr)
-	go func() {
-		_ = cmd.Wait()
-		m.mu.Lock()
-		if m.cmd == cmd {
-			m.cmd = nil
-			m.stdin = nil
-			if m.claimCancel != nil {
-				m.claimCancel()
-				m.claimCancel = nil
-			}
-			if m.cancelRun != nil {
-				m.cancelRun()
-				m.cancelRun = nil
-			}
-			if m.status.State != "error" {
-				m.status.State = "stopped"
-				m.status.Message = "Tunnel stopped"
-			}
-			m.status.ActiveUDP = 0
-			m.status.ActiveTCP = 0
-			m.publishLocked()
-		}
-		m.mu.Unlock()
-	}()
+	go m.waitForDaemonExit(cmd)
 
 	// Subscribe to live status/lifecycle/stats updates over IPC v3.
 	_ = m.sendRequest(map[string]any{"type": "subscribe"})
 	return snap, nil
+}
+
+func (m *PlayitManager) waitForDaemonExit(cmd *exec.Cmd) {
+	_ = cmd.Wait()
+	m.mu.Lock()
+	if m.cmd != cmd {
+		m.mu.Unlock()
+		return
+	}
+	m.cmd = nil
+	m.stdin = nil
+	if m.claimCancel != nil {
+		m.claimCancel()
+		m.claimCancel = nil
+	}
+	if m.cancelRun != nil {
+		m.cancelRun()
+		m.cancelRun = nil
+	}
+	m.status.ActiveUDP = 0
+	m.status.ActiveTCP = 0
+
+	shouldReconnect := m.wantRunning && !m.fatalStop
+	if shouldReconnect && m.reconnectAttempt < maxPlayitReconnects {
+		m.reconnectAttempt++
+		attempt := m.reconnectAttempt
+		delay := reconnectDelay(attempt)
+		reconnCtx, reconnCancel := context.WithCancel(context.Background())
+		m.reconnectCancel = reconnCancel
+		m.status.State = "connecting"
+		m.status.Reconnecting = true
+		m.status.ReconnectAttempt = attempt
+		m.status.MaxReconnects = maxPlayitReconnects
+		m.status.Message = fmt.Sprintf("Tunnel dropped — reconnecting in %ds (attempt %d/%d)...", int(delay.Seconds()), attempt, maxPlayitReconnects)
+		m.publishLocked()
+		m.mu.Unlock()
+
+		go func() {
+			select {
+			case <-reconnCtx.Done():
+				return
+			case <-time.After(delay):
+			}
+			m.mu.Lock()
+			if !m.wantRunning || m.fatalStop || m.cmd != nil {
+				m.mu.Unlock()
+				return
+			}
+			m.reconnectCancel = nil
+			m.mu.Unlock()
+			_, _ = m.spawnDaemon(true)
+		}()
+		return
+	}
+
+	m.stopPortProbeLocked()
+	m.status.Reconnecting = false
+	if shouldReconnect && m.reconnectAttempt >= maxPlayitReconnects {
+		m.wantRunning = false
+		m.status.State = "error"
+		m.status.Error = "ERR_TUNNEL_CRASHED: playitd exited repeatedly. Click Reconnect to try again."
+		m.status.Message = "Connection lost after multiple retries"
+	} else if m.status.State != "error" {
+		m.status.State = "stopped"
+		m.status.Message = "Tunnel stopped"
+	}
+	m.publishLocked()
+	m.mu.Unlock()
 }
 
 func (m *PlayitManager) sendRequest(req map[string]any) error {
@@ -431,16 +704,27 @@ func (m *PlayitManager) sendRequest(req map[string]any) error {
 
 func (m *PlayitManager) Stop() error {
 	m.mu.Lock()
+	m.wantRunning = false
+	m.fatalStop = true
+	if m.reconnectCancel != nil {
+		m.reconnectCancel()
+		m.reconnectCancel = nil
+	}
 	if m.claimCancel != nil {
 		m.claimCancel()
 		m.claimCancel = nil
 	}
+	m.stopPortProbeLocked()
 	cmd := m.cmd
 	stdin := m.stdin
 	cancel := m.cancelRun
 	m.cmd = nil
 	m.stdin = nil
 	m.cancelRun = nil
+	m.reconnectAttempt = 0
+	m.lastAutoOpenedClaimURL = ""
+	m.status.Reconnecting = false
+	m.status.ReconnectAttempt = 0
 	m.status.State = "stopped"
 	m.status.ClaimURL = ""
 	m.status.ClaimCode = ""
@@ -482,12 +766,20 @@ func (m *PlayitManager) ResetAccount() error {
 	}
 	_ = os.Remove(m.secretPath())
 	m.mu.Lock()
+	m.agentSecret = ""
+	m.pendingSecret = ""
+	m.autoCreateAttempted = false
+	m.lastAutoOpenedClaimURL = ""
 	m.status.HasSecret = false
 	m.status.ClaimURL = ""
 	m.status.ClaimCode = ""
 	m.status.Tunnels = []models.PlayitTunnelInfo{}
+	m.status.PendingTunnels = 0
 	m.status.AccountStatus = ""
 	m.status.LoginLink = ""
+	m.status.AutoSetupState = ""
+	m.status.AutoSetupMessage = ""
+	m.status.Error = ""
 	m.status.Message = "Playit.gg account unlinked. Click Start Tunnel to link again."
 	m.publishLocked()
 	m.mu.Unlock()
@@ -542,15 +834,28 @@ func (m *PlayitManager) startClaimFlow() {
 		m.status.State = "needs_claim"
 		m.status.ClaimCode = code
 		m.status.ClaimURL = claimURL
-		m.status.Message = "Open the claim link in your browser to link this server once."
+		m.status.Message = "Opened claim link in your browser — approve this server once."
+		openFn := m.openBrowser
+		shouldOpen := openFn != nil && claimURL != "" && m.lastAutoOpenedClaimURL != claimURL
+		if shouldOpen {
+			m.lastAutoOpenedClaimURL = claimURL
+		}
+		apiBase := m.apiBase
+		if apiBase == "" {
+			apiBase = playitAPIBase
+		}
+		agentVer := m.status.AgentVersion
 		m.publishLocked()
 		m.mu.Unlock()
 
-		agentVer := m.status.AgentVersion
+		if shouldOpen {
+			go openFn(claimURL)
+		}
+
 		if agentVer == "" {
 			agentVer = "2.1.1"
 		}
-		secret, err := m.claimAssignableSecret(claimCtx, playitAPIBase, code, "playit "+agentVer)
+		secret, err := m.claimAssignableSecret(claimCtx, apiBase, code, "playit "+agentVer)
 		if err != nil {
 			if claimCtx.Err() != nil {
 				return
@@ -560,6 +865,7 @@ func (m *PlayitManager) startClaimFlow() {
 		}
 
 		m.mu.Lock()
+		m.pendingSecret = secret
 		m.status.ClaimURL = ""
 		m.status.ClaimCode = ""
 		m.status.State = "connecting"
@@ -570,6 +876,9 @@ func (m *PlayitManager) startClaimFlow() {
 
 		// Do not mark HasSecret=true until playitd confirms set_secret succeeded over IPC.
 		if err := m.sendRequest(map[string]any{"type": "set_secret", "secret": secret}); err != nil {
+			m.mu.Lock()
+			m.pendingSecret = ""
+			m.mu.Unlock()
 			m.setClaimError(fmt.Errorf("ERR_TUNNEL_CLAIM: failed sending secret to playitd: %w", err))
 		}
 	}()
@@ -581,6 +890,10 @@ type playitAPIResponse struct {
 }
 
 func (m *PlayitManager) postPlayitAPI(ctx context.Context, apiBase, path string, payload any) (*playitAPIResponse, error) {
+	return m.postPlayitAPIAuth(ctx, apiBase, path, "", payload)
+}
+
+func (m *PlayitManager) postPlayitAPIAuth(ctx context.Context, apiBase, path, secret string, payload any) (*playitAPIResponse, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -591,6 +904,9 @@ func (m *PlayitManager) postPlayitAPI(ctx context.Context, apiBase, path string,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "LeviLaminaServerManager/1.3.0")
+	if strings.TrimSpace(secret) != "" {
+		req.Header.Set("Authorization", "Agent-Key "+strings.TrimSpace(secret))
+	}
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -603,6 +919,162 @@ func (m *PlayitManager) postPlayitAPI(ctx context.Context, apiBase, path string,
 		return nil, fmt.Errorf("HTTP %d invalid API response: %w", resp.StatusCode, err)
 	}
 	return &out, nil
+}
+
+// EnsureBedrockTunnel checks the linked Playit.gg account and automatically provisions a
+// Minecraft Bedrock UDP tunnel pointing to 127.0.0.1:<port> when none exists yet.
+func (m *PlayitManager) EnsureBedrockTunnel(port int) models.PlayitStatus {
+	port = normalizePort(port)
+	m.SetTargetPort(port)
+	m.ensureBedrockTunnel(port, true)
+	return m.GetStatus()
+}
+
+func (m *PlayitManager) ensureBedrockTunnel(port int, manual bool) {
+	port = normalizePort(port)
+	m.mu.Lock()
+	if m.autoCreateRunning {
+		m.mu.Unlock()
+		return
+	}
+	if !manual && m.autoCreateAttempted {
+		m.mu.Unlock()
+		return
+	}
+	secret := m.loadSecretLocked()
+	apiBase := m.apiBase
+	if apiBase == "" {
+		apiBase = playitAPIBase
+	}
+	if secret == "" {
+		if manual {
+			m.status.AutoSetupState = "failed"
+			m.status.AutoSetupMessage = "Link your Playit.gg account first before creating a tunnel."
+			m.publishLocked()
+		}
+		m.mu.Unlock()
+		return
+	}
+	m.autoCreateAttempted = true
+	m.autoCreateRunning = true
+	m.status.AutoSetupState = "working"
+	m.status.AutoSetupMessage = fmt.Sprintf("Checking account and creating Bedrock UDP tunnel for 127.0.0.1:%d...", port)
+	m.publishLocked()
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		m.autoCreateRunning = false
+		m.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. Inspect current agent ID, account verification status, and existing tunnels.
+	rdRes, err := m.postPlayitAPIAuth(ctx, apiBase, "/agents/rundata", secret, map[string]any{})
+	if err != nil {
+		m.setAutoSetupResult("failed", fmt.Sprintf("Could not reach Playit.gg API (%v). Retry or add the tunnel in the dashboard.", err))
+		return
+	}
+	if rdRes.Status != "success" {
+		state, msg := classifyTunnelCreateError(string(rdRes.Data))
+		m.setAutoSetupResult(state, msg)
+		return
+	}
+
+	var rundata struct {
+		AgentID       string            `json:"agent_id"`
+		AccountStatus string            `json:"account_status"`
+		Tunnels       []json.RawMessage `json:"tunnels"`
+		Pending       []json.RawMessage `json:"pending"`
+	}
+	if err := json.Unmarshal(rdRes.Data, &rundata); err != nil {
+		m.setAutoSetupResult("failed", "Received unexpected agent metadata from Playit.gg.")
+		return
+	}
+
+	if isUnverifiedAccountStatus(rundata.AccountStatus) {
+		m.mu.Lock()
+		m.status.AccountStatus = rundata.AccountStatus
+		m.mu.Unlock()
+		m.setAutoSetupResult("needs_verification", "Verify your email on Playit.gg first, then click Retry Auto-Setup.")
+		return
+	}
+
+	if len(rundata.Tunnels) > 0 {
+		m.setAutoSetupResult("exists", "Bedrock tunnel already exists on your Playit.gg account.")
+		return
+	}
+	if len(rundata.Pending) > 0 {
+		m.setAutoSetupResult("created", "Your Playit.gg tunnel is pending activation — it will appear here automatically.")
+		return
+	}
+	if strings.TrimSpace(rundata.AgentID) == "" {
+		m.setAutoSetupResult("manual_required", "Playit.gg did not return an agent ID for auto-setup. Add the tunnel once in the dashboard.")
+		return
+	}
+
+	// 2. Provision a Minecraft Bedrock (UDP) tunnel targeting 127.0.0.1:<port>.
+	createPayload := map[string]any{
+		"name":        "LeviLamina Bedrock Server",
+		"tunnel_type": "minecraft-bedrock",
+		"port_type":   "udp",
+		"port_count":  1,
+		"origin": map[string]any{
+			"type": "agent",
+			"data": map[string]any{
+				"agent_id":   rundata.AgentID,
+				"local_ip":   "127.0.0.1",
+				"local_port": port,
+			},
+		},
+		"enabled": true,
+	}
+	crRes, err := m.postPlayitAPIAuth(ctx, apiBase, "/tunnels/create", secret, createPayload)
+	if err != nil {
+		m.setAutoSetupResult("failed", fmt.Sprintf("Failed to create tunnel automatically (%v). Click Retry or open the dashboard.", err))
+		return
+	}
+	if crRes.Status != "success" {
+		state, msg := classifyTunnelCreateError(string(crRes.Data))
+		m.setAutoSetupResult(state, msg)
+		return
+	}
+
+	m.setAutoSetupResult("created", fmt.Sprintf("Created Bedrock UDP tunnel for 127.0.0.1:%d — waiting for Playit.gg to assign your address...", port))
+}
+
+func (m *PlayitManager) setAutoSetupResult(state, message string) {
+	m.mu.Lock()
+	m.status.AutoSetupState = state
+	m.status.AutoSetupMessage = message
+	if state == "created" && m.status.State == "online" && len(m.status.Tunnels) == 0 {
+		m.status.Message = message
+	}
+	m.publishLocked()
+	m.mu.Unlock()
+}
+
+func classifyTunnelCreateError(raw string) (state, message string) {
+	clean := strings.TrimSpace(raw)
+	if len(clean) > 160 {
+		clean = clean[:160] + "..."
+	}
+	lower := strings.ToLower(clean)
+	switch {
+	case strings.Contains(lower, "requiresverifiedaccount") || strings.Contains(lower, "not_verified") || strings.Contains(lower, "unverified") || strings.Contains(lower, "email"):
+		return "needs_verification", "Playit.gg requires a verified email before auto-creating a tunnel. Verify your email, then click Retry Auto-Setup."
+	case strings.Contains(lower, "agentnotselfmanaged") || strings.Contains(lower, "scopenotallowed") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "forbidden") || strings.Contains(lower, "not_allowed"):
+		return "manual_required", "Playit.gg does not allow auto-creating tunnels with this agent key. Click Open Playit Dashboard to add one Minecraft Bedrock (UDP) tunnel once."
+	case strings.Contains(lower, "premium") || strings.Contains(lower, "limit") || strings.Contains(lower, "over_limit"):
+		return "manual_required", "Your Playit.gg account hit its tunnel limit or requires an upgrade. Manage your tunnels in the dashboard."
+	default:
+		if clean == "" {
+			return "failed", "Automatic tunnel creation was rejected by Playit.gg. Try Retry Auto-Setup or open the dashboard."
+		}
+		return "failed", fmt.Sprintf("Auto-create rejected (%s). Click Retry Auto-Setup or add it once in the dashboard.", clean)
+	}
 }
 
 // claimAssignableSecret uses Playit's official /claim/setup (agent_type="assignable")
@@ -812,6 +1284,11 @@ func (m *PlayitManager) handleIPCMessage(raw []byte) {
 			m.applyLifecycle(sub.Snapshot.Lifecycle)
 		} else if resp.Response.Type == "set_secret" {
 			m.mu.Lock()
+			if m.pendingSecret != "" {
+				m.agentSecret = m.pendingSecret
+				m.pendingSecret = ""
+			}
+			m.autoCreateAttempted = false
 			m.status.HasSecret = true
 			m.status.Error = ""
 			m.status.Message = "Account linked! Connecting tunnel..."
@@ -825,6 +1302,8 @@ func (m *PlayitManager) handleIPCMessage(raw []byte) {
 			if json.Unmarshal(resp.Response.Data, &se) == nil && se.Message != "" {
 				m.mu.Lock()
 				if strings.Contains(strings.ToLower(se.Code), "secret") {
+					m.pendingSecret = ""
+					m.agentSecret = ""
 					m.status.HasSecret = false
 					m.status.State = "error"
 				}
@@ -898,17 +1377,29 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 		return
 	}
 	needClaim := false
+	triggerAutoCreate := false
+	targetPort := m.getTargetPort()
+	localReady := isUDPPortInUse(targetPort)
+
 	m.mu.Lock()
+	m.status.TargetPort = targetPort
+	m.status.LocalServerReady = localReady
 	switch lc.State {
 	case "waiting_for_secret":
 		m.status.HasSecret = false
 		needClaim = true
 	case "has_invalid_secret":
+		m.fatalStop = true
+		m.agentSecret = ""
+		m.pendingSecret = ""
 		m.status.HasSecret = false
+		m.status.Reconnecting = false
 		m.status.State = "error"
 		m.status.Error = "ERR_TUNNEL_AUTH: Saved Playit.gg secret is invalid. Reset account to re-link."
 		m.status.Message = "Invalid Playit.gg secret"
 	case "disabled_over_limit":
+		m.fatalStop = true
+		m.status.Reconnecting = false
 		m.status.State = "error"
 		m.status.Error = "ERR_TUNNEL_LIMIT: Playit.gg agent disabled (account agent limit reached)."
 		m.status.Message = "Account agent limit reached"
@@ -925,6 +1416,12 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 			}
 			m.status.AccountStatus = ag.AccountStatus
 			m.status.LoginLink = ag.LoginLink
+			m.status.PendingTunnels = len(ag.PendingTunnels)
+			m.reconnectAttempt = 0
+			m.status.Reconnecting = false
+			m.status.ReconnectAttempt = 0
+			m.lastAutoOpenedClaimURL = ""
+
 			tunnels := make([]models.PlayitTunnelInfo, 0, len(ag.Tunnels))
 			for _, t := range ag.Tunnels {
 				tunnels = append(tunnels, models.PlayitTunnelInfo{
@@ -943,10 +1440,25 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 			if len(tunnels) == 0 {
 				if len(ag.PendingTunnels) > 0 {
 					m.status.Message = fmt.Sprintf("Tunnel pending (%s)...", ag.PendingTunnels[0].StatusMsg)
+				} else if isUnverifiedAccountStatus(ag.AccountStatus) {
+					m.status.AutoSetupState = "needs_verification"
+					m.status.AutoSetupMessage = "Verify your email on Playit.gg first, then click Retry Auto-Setup."
+					m.status.Message = "Verify your Playit.gg email to finish tunnel setup."
 				} else {
-					m.status.Message = "Connected! Add a Minecraft Bedrock UDP tunnel in your Playit dashboard."
+					if !m.autoCreateAttempted && !m.autoCreateRunning && m.loadSecretLocked() != "" {
+						triggerAutoCreate = true
+						m.status.Message = fmt.Sprintf("Connected! Setting up Bedrock UDP tunnel for port %d...", targetPort)
+					} else if m.status.AutoSetupMessage != "" {
+						m.status.Message = m.status.AutoSetupMessage
+					} else {
+						m.status.Message = "Connected! Add a Minecraft Bedrock UDP tunnel in your Playit dashboard."
+					}
 				}
 			} else {
+				if m.status.AutoSetupState == "needs_verification" || m.status.AutoSetupState == "manual_required" || m.status.AutoSetupState == "failed" || m.status.AutoSetupState == "working" {
+					m.status.AutoSetupState = "exists"
+					m.status.AutoSetupMessage = ""
+				}
 				m.status.Message = fmt.Sprintf("Online (%d tunnel%s active)", len(tunnels), plural(len(tunnels)))
 			}
 		}
@@ -969,6 +1481,8 @@ func (m *PlayitManager) applyLifecycle(raw json.RawMessage) {
 
 	if needClaim {
 		m.startClaimFlow()
+	} else if triggerAutoCreate {
+		go m.ensureBedrockTunnel(targetPort, false)
 	}
 }
 

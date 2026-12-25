@@ -6,6 +6,7 @@ import {
   Square,
   Copy,
   Check,
+  CheckCircle2,
   ExternalLink,
   RotateCw,
   ShieldCheck,
@@ -16,6 +17,7 @@ import {
   ArrowDownUp,
   ChevronDown,
   ChevronUp,
+  Share2,
 } from 'lucide-react';
 import { Api } from '../services/api';
 import { PlayitStatus, Server } from '../types';
@@ -73,13 +75,16 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
     activeTcp: 0,
   });
   const [busy, setBusy] = useState(false);
+  const [retryingAutoSetup, setRetryingAutoSetup] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [publicIP, setPublicIP] = useState<string>('');
   const [loadingIP, setLoadingIP] = useState(false);
 
   useEffect(() => {
-    Api.getPlayitStatus().then(setStatus).catch(() => {});
+    Api.setPlayitTargetPort(server.id).then(setStatus).catch(() => {
+      Api.getPlayitStatus().then(setStatus).catch(() => {});
+    });
     Api.getPreference(`tunnel_autostart_${server.id}`, 'false')
       .then((v) => setAutoStart(v === 'true'))
       .catch(() => {});
@@ -97,7 +102,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
         if (typeof off === 'function') off();
       };
     }
-  }, [server.id]);
+  }, [server.id, server.port]);
 
   const switchMode = (next: AccessMode) => {
     setMode(next);
@@ -114,6 +119,9 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
     setAutoStart(checked);
     try {
       await Api.setPreference(`tunnel_autostart_${server.id}`, checked ? 'true' : 'false');
+      if (checked && server.status === 'ONLINE' && status.state === 'stopped') {
+        void handleStartTunnel();
+      }
     } catch (err: any) {
       setAutoStart(!checked);
       showDialog({ title: 'Preference Error', message: err?.message || String(err), type: 'error' });
@@ -123,11 +131,43 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
   const handleStartTunnel = async () => {
     setBusy(true);
     try {
-      const st = await Api.startPlayitTunnel();
+      const st = await Api.startPlayitTunnel(server.id);
       setStatus(st);
     } catch (err: any) {
       showDialog({
         title: 'Tunnel Start Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryAutoSetup = async () => {
+    setRetryingAutoSetup(true);
+    try {
+      const st = await Api.ensurePlayitTunnel(server.id);
+      setStatus(st);
+    } catch (err: any) {
+      showDialog({
+        title: 'Auto-Setup Failed',
+        message: err?.message || String(err),
+        type: 'error',
+      });
+    } finally {
+      setRetryingAutoSetup(false);
+    }
+  };
+
+  const handleReconnectTunnel = async () => {
+    setBusy(true);
+    try {
+      const st = await Api.reconnectPlayitTunnel(server.id);
+      setStatus(st);
+    } catch (err: any) {
+      showDialog({
+        title: 'Reconnect Failed',
         message: err?.message || String(err),
         type: 'error',
       });
@@ -180,8 +220,21 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
 
   const isActive = status.state === 'online' || status.state === 'connecting' || status.state === 'needs_claim' || status.state === 'downloading' || status.state === 'starting';
   const localDest = `127.0.0.1:${server.port}`;
+  const isUnverified = Boolean(status.accountStatus && /guest|not.?verified|unverified/i.test(status.accountStatus));
+  const localReady = Boolean(status.localServerReady);
+  const tunnelReady = status.state === 'online' && status.tunnels.length > 0;
+  const tunnelPending = status.autoSetupState === 'working' || status.autoSetupState === 'created' || Boolean(status.pendingTunnels && status.pendingTunnels > 0);
+  const tunnelWarn = status.autoSetupState === 'needs_verification' || status.autoSetupState === 'manual_required' || status.autoSetupState === 'failed';
 
   const renderStatePill = () => {
+    if (status.reconnecting) {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          <RotateCw size={10} className="animate-spin" />
+          RECONNECTING {status.reconnectAttempt || 1}/{status.maxReconnects || 5}
+        </span>
+      );
+    }
     switch (status.state) {
       case 'online':
         return (
@@ -312,6 +365,67 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                 </button>
               </div>
 
+              {/* 4-Step Live Setup Checklist */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                {[
+                  {
+                    label: '1. Agent Ready',
+                    detail: status.installed ? (status.agentVersion ? `v${status.agentVersion}` : 'Installed') : status.state === 'downloading' ? 'Downloading...' : 'Auto-installs',
+                    ok: status.installed,
+                    busy: status.state === 'downloading',
+                    warn: false,
+                  },
+                  {
+                    label: '2. Account Linked',
+                    detail: isUnverified ? 'Verify email' : status.hasSecret ? 'Linked' : status.state === 'needs_claim' ? 'Waiting browser...' : 'One-time link',
+                    ok: status.hasSecret && !isUnverified,
+                    busy: status.state === 'needs_claim',
+                    warn: isUnverified,
+                  },
+                  {
+                    label: '3. Bedrock UDP Tunnel',
+                    detail: tunnelReady ? `${status.tunnels.length} active` : tunnelPending ? 'Provisioning...' : tunnelWarn ? 'Action needed' : status.state === 'online' ? 'Auto-creating...' : 'Auto on start',
+                    ok: tunnelReady,
+                    busy: tunnelPending && !tunnelReady,
+                    warn: tunnelWarn && !tunnelReady,
+                  },
+                  {
+                    label: `4. Server Port ${server.port}`,
+                    detail: localReady ? 'Listening (UDP)' : 'Start server',
+                    ok: localReady,
+                    busy: false,
+                    warn: status.state === 'online' && !localReady,
+                  },
+                ].map((step) => (
+                  <div
+                    key={step.label}
+                    className={`px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 min-w-0 ${
+                      step.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                        : step.warn
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                        : step.busy
+                        ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                        : 'bg-dark-900/70 border-dark-750 text-slate-400'
+                    }`}
+                  >
+                    {step.ok ? (
+                      <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    ) : step.busy ? (
+                      <RotateCw size={13} className="text-cyan-400 animate-spin shrink-0" />
+                    ) : step.warn ? (
+                      <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                    ) : (
+                      <span className="w-3 h-3 rounded-full border border-slate-600 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{step.label}</div>
+                      <div className="text-[10px] opacity-80 truncate">{step.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
               {/* Error Banner */}
               {status.state === 'error' && status.error && (
                 <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/35 flex items-start gap-2.5 text-xs text-rose-200">
@@ -332,7 +446,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                         One-Time Setup: Link Your Free Playit.gg Account
                       </div>
                       <p className="text-[11px] text-amber-100/80 mt-0.5">
-                        Approve this server in your browser once — the tunnel connects automatically right after.
+                        We opened your browser automatically — approve this server once and we&apos;ll connect and set up the tunnel right after.
                       </p>
                     </div>
                     {status.claimUrl && (
@@ -417,14 +531,29 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                             )}
                           </div>
                           {portPart && (
-                            <button
-                              type="button"
-                              onClick={() => copyText(rawAddr, `${tun.id}-full`)}
-                              className="px-2 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 text-slate-300 text-[10px] font-semibold border border-dark-700 flex items-center gap-1 cursor-pointer"
-                            >
-                              {copiedKey === `${tun.id}-full` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
-                              <span>{copiedKey === `${tun.id}-full` ? 'Copied' : 'Copy host:port'}</span>
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    `Join my Minecraft Bedrock server!\nServer Address: ${hostPart}\nPort: ${portPart}\n(Enter Address and Port separately — do NOT use 19132)`,
+                                    `${tun.id}-invite`,
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedKey === `${tun.id}-invite` ? <Check size={11} /> : <Share2 size={11} />}
+                                <span>{copiedKey === `${tun.id}-invite` ? 'Invite Copied!' : 'Copy Invite for Friends'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyText(rawAddr, `${tun.id}-full`)}
+                                className="px-2 py-1 rounded-lg bg-dark-800 hover:bg-dark-750 text-slate-300 text-[10px] font-semibold border border-dark-700 flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedKey === `${tun.id}-full` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                                <span>{copiedKey === `${tun.id}-full` ? 'Copied' : 'Copy host:port'}</span>
+                              </button>
+                            </div>
                           )}
                         </div>
 
@@ -496,15 +625,40 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
               {/* Connected but no Bedrock tunnel created yet */}
               {status.state === 'online' && status.tunnels.length === 0 && (
                 <div className="p-4 rounded-xl bg-dark-900 border border-brand-500/30 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1 text-xs">
-                    <div className="font-bold text-slate-100">
-                      Agent Connected — Add Your Bedrock UDP Tunnel Once
+                  <div className="space-y-1 text-xs min-w-0 flex-1">
+                    <div className="font-bold text-slate-100 flex items-center gap-2">
+                      {tunnelPending && <RotateCw size={13} className="text-cyan-400 animate-spin shrink-0" />}
+                      <span>
+                        {status.autoSetupState === 'working'
+                          ? 'Setting Up Your Bedrock UDP Tunnel Automatically...'
+                          : status.autoSetupState === 'created' || (status.pendingTunnels && status.pendingTunnels > 0)
+                          ? 'Tunnel Provisioned — Waiting for Public Address...'
+                          : status.autoSetupState === 'needs_verification'
+                          ? 'Verify Your Playit.gg Email to Finish Auto-Setup'
+                          : 'Agent Connected — Finish Bedrock UDP Tunnel Setup'}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      In Playit dashboard, click <strong>Add Tunnel</strong> → choose <strong>Minecraft Bedrock</strong> (UDP, not Java!) → Local IP <code className="text-brand-400 font-mono">127.0.0.1</code> → Local Port <code className="text-brand-400 font-mono">{server.port}</code>. It will appear here automatically.
+                      {status.autoSetupMessage || (
+                        <>
+                          We tried to create your <strong>Minecraft Bedrock (UDP)</strong> tunnel automatically for{' '}
+                          <code className="text-brand-400 font-mono">{localDest}</code>. If Playit requires manual confirmation, click{' '}
+                          <strong>Add Tunnel</strong> → <strong>Minecraft Bedrock</strong> (UDP, not Java!) → Local Port{' '}
+                          <code className="text-brand-400 font-mono">{server.port}</code>.
+                        </>
+                      )}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRetryAutoSetup}
+                      disabled={retryingAutoSetup || status.autoSetupState === 'working'}
+                      className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 disabled:opacity-50 text-cyan-300 border border-cyan-500/35 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCw size={12} className={retryingAutoSetup || status.autoSetupState === 'working' ? 'animate-spin' : ''} />
+                      <span>{retryingAutoSetup ? 'Checking...' : 'Retry Auto-Setup'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => copyText(localDest, 'localdest')}
@@ -522,6 +676,16 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                       <span>Open Playit Dashboard</span>
                     </button>
                   </div>
+                </div>
+              )}
+
+              {/* Server-not-started reminder while tunnel is online */}
+              {status.state === 'online' && status.tunnels.length > 0 && !localReady && (
+                <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center gap-2 text-[11px] text-sky-200">
+                  <Info size={13} className="text-sky-400 shrink-0" />
+                  <span>
+                    Tunnel is online, but nothing is listening on UDP port <code className="font-mono">{server.port}</code> yet. Start your Bedrock server so friends can join.
+                  </span>
                 </div>
               )}
 
@@ -564,6 +728,18 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
                 <div className="flex items-center gap-2 text-[11px] text-slate-500">
                   {status.message && status.state !== 'error' && (
                     <span className="truncate max-w-[260px]">{status.message}</span>
+                  )}
+                  {status.hasSecret && (
+                    <button
+                      type="button"
+                      onClick={handleReconnectTunnel}
+                      disabled={busy}
+                      className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-cyan-500/15 text-slate-300 hover:text-cyan-300 border border-dark-700 flex items-center gap-1 cursor-pointer"
+                      title="Restart and reconnect Playit.gg tunnel"
+                    >
+                      <RotateCw size={11} className={status.reconnecting ? 'animate-spin' : ''} />
+                      <span>Reconnect</span>
+                    </button>
                   )}
                   {status.hasSecret && (
                     <button

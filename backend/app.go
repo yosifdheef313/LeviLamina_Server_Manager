@@ -124,10 +124,15 @@ func NewAppWithDB(db *database.Database) (*App, error) {
 		llsmDir:         llsmDir,
 	}
 
-	// Forward Playit.gg tunnel status updates to Wails frontend
+	// Forward Playit.gg tunnel status updates to Wails frontend and auto-open claim links once.
 	playitMgr.SetListener(func(st models.PlayitStatus) {
 		if app.ctx != nil {
 			wailsruntime.EventsEmit(app.ctx, "tunnel:status", st)
+		}
+	})
+	playitMgr.SetBrowserOpener(func(url string) {
+		if app.ctx != nil && strings.HasPrefix(url, "https://") {
+			wailsruntime.BrowserOpenURL(app.ctx, url)
 		}
 	})
 
@@ -634,8 +639,9 @@ func (a *App) StartServer(id string) error {
 	}
 	err := a.supervisor.Start(s.Path, s.AutoRestart)
 	if err == nil && a.playitMgr != nil && a.GetPreference("tunnel_autostart_"+id, "false") == "true" {
+		port := a.resolveServerPort(id)
 		go func() {
-			if _, tErr := a.playitMgr.Start(); tErr != nil && a.activityLogger != nil {
+			if _, tErr := a.playitMgr.StartForPort(port); tErr != nil && a.activityLogger != nil {
 				a.activityLogger.Log("TUNNEL", "Auto-start Playit.gg failed: %v", tErr)
 			}
 		}()
@@ -643,23 +649,79 @@ func (a *App) StartServer(id string) error {
 	return err
 }
 
+func (a *App) resolveServerPort(serverID string) int {
+	if serverID != "" && a.db != nil {
+		if s, ok := a.db.GetServer(serverID); ok && s.Port > 0 {
+			return s.Port
+		}
+	}
+	if act := a.GetActiveServer(); act != nil && act.Port > 0 {
+		return act.Port
+	}
+	return 19132
+}
+
 // ---------------- Public Access (Playit.gg Tunnel & Port Forwarding) ----------------
 
-func (a *App) GetPlayitStatus() models.PlayitStatus {
+func (a *App) ensurePlayitMgr() *tunnel.PlayitManager {
 	if a.playitMgr == nil {
-		return models.PlayitStatus{State: "stopped", Tunnels: []models.PlayitTunnelInfo{}}
+		a.playitMgr = tunnel.NewPlayitManager(a.llsmDir)
+		a.playitMgr.SetListener(func(st models.PlayitStatus) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "tunnel:status", st)
+			}
+		})
+		a.playitMgr.SetBrowserOpener(func(url string) {
+			if a.ctx != nil && strings.HasPrefix(url, "https://") {
+				wailsruntime.BrowserOpenURL(a.ctx, url)
+			}
+		})
 	}
-	return a.playitMgr.GetStatus()
+	return a.playitMgr
+}
+
+func (a *App) GetPlayitStatus() models.PlayitStatus {
+	return a.ensurePlayitMgr().GetStatus()
+}
+
+func (a *App) SetPlayitTargetPort(serverID string) models.PlayitStatus {
+	return a.ensurePlayitMgr().SetTargetPort(a.resolveServerPort(serverID))
 }
 
 func (a *App) StartPlayitTunnel() (models.PlayitStatus, error) {
-	if a.playitMgr == nil {
-		a.playitMgr = tunnel.NewPlayitManager(a.llsmDir)
-	}
+	mgr := a.ensurePlayitMgr()
+	port := a.resolveServerPort("")
 	if a.activityLogger != nil {
-		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel...")
+		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel for port %d...", port)
 	}
-	return a.playitMgr.Start()
+	return mgr.StartForPort(port)
+}
+
+func (a *App) StartPlayitTunnelForServer(serverID string) (models.PlayitStatus, error) {
+	mgr := a.ensurePlayitMgr()
+	port := a.resolveServerPort(serverID)
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Starting Playit.gg public UDP tunnel for port %d...", port)
+	}
+	return mgr.StartForPort(port)
+}
+
+func (a *App) EnsurePlayitTunnel(serverID string) models.PlayitStatus {
+	mgr := a.ensurePlayitMgr()
+	port := a.resolveServerPort(serverID)
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Checking/auto-creating Playit.gg Bedrock UDP tunnel for port %d...", port)
+	}
+	return mgr.EnsureBedrockTunnel(port)
+}
+
+func (a *App) ReconnectPlayitTunnel(serverID string) (models.PlayitStatus, error) {
+	mgr := a.ensurePlayitMgr()
+	port := a.resolveServerPort(serverID)
+	if a.activityLogger != nil {
+		a.activityLogger.Log("TUNNEL", "Reconnecting Playit.gg tunnel for port %d...", port)
+	}
+	return mgr.Reconnect(port)
 }
 
 func (a *App) StopPlayitTunnel() error {

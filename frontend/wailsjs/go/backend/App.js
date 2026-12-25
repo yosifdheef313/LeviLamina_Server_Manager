@@ -146,6 +146,10 @@ export function EnsureLipReady(arg1) {
   return window['go']['backend']['App']['EnsureLipReady'](arg1);
 }
 
+export function EnsurePlayitTunnel(arg1) {
+  return window['go']['backend']['App']['EnsurePlayitTunnel'](arg1);
+}
+
 export function ExitApp() {
   return window['go']['backend']['App']['ExitApp']();
 }
@@ -398,6 +402,10 @@ export function PurgeDownloadedCache() {
   return window['go']['backend']['App']['PurgeDownloadedCache']();
 }
 
+export function ReconnectPlayitTunnel(arg1) {
+  return window['go']['backend']['App']['ReconnectPlayitTunnel'](arg1);
+}
+
 export function RefreshCurseForgeCatalog() {
   return window['go']['backend']['App']['RefreshCurseForgeCatalog']();
 }
@@ -494,6 +502,10 @@ export function SetPlayerPermission(arg1, arg2, arg3) {
   return window['go']['backend']['App']['SetPlayerPermission'](arg1, arg2, arg3);
 }
 
+export function SetPlayitTargetPort(arg1) {
+  return window['go']['backend']['App']['SetPlayitTargetPort'](arg1);
+}
+
 export function SetPreference(arg1, arg2) {
   return window['go']['backend']['App']['SetPreference'](arg1, arg2);
 }
@@ -508,6 +520,10 @@ export function Shutdown(arg1) {
 
 export function StartPlayitTunnel() {
   return window['go']['backend']['App']['StartPlayitTunnel']();
+}
+
+export function StartPlayitTunnelForServer(arg1) {
+  return window['go']['backend']['App']['StartPlayitTunnelForServer'](arg1);
 }
 
 export function StartServer(arg1) {

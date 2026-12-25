@@ -799,14 +799,38 @@ export const Api = {
     if (getBackend()?.GetPlayitStatus) {
       return await getBackend().GetPlayitStatus();
     }
-    return { state: 'stopped', installed: false, hasSecret: false, tunnels: [], bytesIn: 0, bytesOut: 0, activeUdp: 0, activeTcp: 0 };
+    return { state: 'stopped', installed: false, hasSecret: false, tunnels: [], localServerReady: false, bytesIn: 0, bytesOut: 0, activeUdp: 0, activeTcp: 0 };
   },
 
-  async startPlayitTunnel(): Promise<PlayitStatus> {
+  async setPlayitTargetPort(serverId: string): Promise<PlayitStatus> {
+    if (getBackend()?.SetPlayitTargetPort) {
+      return await getBackend().SetPlayitTargetPort(serverId);
+    }
+    return this.getPlayitStatus();
+  },
+
+  async startPlayitTunnel(serverId: string = ''): Promise<PlayitStatus> {
+    if (serverId && getBackend()?.StartPlayitTunnelForServer) {
+      return await getBackend().StartPlayitTunnelForServer(serverId);
+    }
     if (getBackend()?.StartPlayitTunnel) {
       return await getBackend().StartPlayitTunnel();
     }
     throw new Error('ERR_TUNNEL_UNAVAILABLE: Backend not available');
+  },
+
+  async ensurePlayitTunnel(serverId: string): Promise<PlayitStatus> {
+    if (getBackend()?.EnsurePlayitTunnel) {
+      return await getBackend().EnsurePlayitTunnel(serverId);
+    }
+    return this.getPlayitStatus();
+  },
+
+  async reconnectPlayitTunnel(serverId: string): Promise<PlayitStatus> {
+    if (getBackend()?.ReconnectPlayitTunnel) {
+      return await getBackend().ReconnectPlayitTunnel(serverId);
+    }
+    return this.startPlayitTunnel(serverId);
   },
 
   async stopPlayitTunnel(): Promise<void> {

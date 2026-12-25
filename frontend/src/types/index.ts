@@ -538,6 +538,14 @@ export interface PlayitStatus {
   message?: string;
   error?: string;
   tunnels: PlayitTunnelInfo[];
+  pendingTunnels?: number;
+  targetPort?: number;
+  localServerReady?: boolean;
+  autoSetupState?: '' | 'working' | 'created' | 'exists' | 'needs_verification' | 'manual_required' | 'failed' | string;
+  autoSetupMessage?: string;
+  reconnecting?: boolean;
+  reconnectAttempt?: number;
+  maxReconnects?: number;
   bytesIn: number;
   bytesOut: number;
   activeUdp: number;

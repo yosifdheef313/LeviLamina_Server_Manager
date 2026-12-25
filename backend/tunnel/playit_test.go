@@ -3,8 +3,11 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +148,139 @@ func TestHandleIPCMessage_SecretErrorAndLogError(t *testing.T) {
 	st = m.GetStatus()
 	if !strings.Contains(st.Error, "origin refused") {
 		t.Fatalf("expected log error surfaced, got %q", st.Error)
+	}
+}
+
+func TestParsePlayitSecretFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "playit.toml")
+
+	_ = os.WriteFile(p, []byte("# comment\nsecret_key = \"super-secret-1\"\n"), 0600)
+	if got := parsePlayitSecretFile(p); got != "super-secret-1" {
+		t.Fatalf("expected super-secret-1, got %q", got)
+	}
+
+	_ = os.WriteFile(p, []byte("secret = 'alt-secret-2' # inline\n"), 0600)
+	if got := parsePlayitSecretFile(p); got != "alt-secret-2" {
+		t.Fatalf("expected alt-secret-2, got %q", got)
+	}
+}
+
+func TestEnsureBedrockTunnel_CreatesOnceAndReusesExisting(t *testing.T) {
+	var createCalls int
+	var gotAuth string
+	var gotType, gotProto string
+	var gotPort float64
+	hasTunnel := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		gotAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/agents/rundata":
+			if hasTunnel {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"agent_id":"ag-1","account_status":"verified","tunnels":[{"id":"t-1"}],"pending":[]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":{"agent_id":"ag-1","account_status":"verified","tunnels":[],"pending":[]}}`))
+		case "/tunnels/create":
+			createCalls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotType, _ = body["tunnel_type"].(string)
+			gotProto, _ = body["port_type"].(string)
+			if origin, ok := body["origin"].(map[string]any); ok {
+				if data, ok := origin["data"].(map[string]any); ok {
+					gotPort, _ = data["local_port"].(float64)
+				}
+			}
+			hasTunnel = true
+			_, _ = w.Write([]byte(`{"status":"success","data":{"id":"t-1"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewPlayitManager(t.TempDir())
+	m.apiBase = srv.URL
+	m.agentSecret = "test-agent-key"
+
+	st := m.EnsureBedrockTunnel(19140)
+	if st.AutoSetupState != "created" {
+		t.Fatalf("expected created, got %q (%q)", st.AutoSetupState, st.AutoSetupMessage)
+	}
+	if createCalls != 1 {
+		t.Fatalf("expected 1 create call, got %d", createCalls)
+	}
+	if gotAuth != "Agent-Key test-agent-key" {
+		t.Fatalf("unexpected auth header: %q", gotAuth)
+	}
+	if gotType != "minecraft-bedrock" || gotProto != "udp" || int(gotPort) != 19140 {
+		t.Fatalf("unexpected create payload: type=%q proto=%q port=%v", gotType, gotProto, gotPort)
+	}
+
+	// Second call must reuse the existing tunnel without creating a duplicate.
+	st = m.EnsureBedrockTunnel(19140)
+	if st.AutoSetupState != "exists" || createCalls != 1 {
+		t.Fatalf("expected exists with 1 total call, got state=%q calls=%d", st.AutoSetupState, createCalls)
+	}
+}
+
+func TestEnsureBedrockTunnel_GracefulErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/agents/rundata":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"agent_id":"ag-1","account_status":"verified","tunnels":[],"pending":[]}}`))
+		case "/tunnels/create":
+			_, _ = w.Write([]byte(`{"status":"fail","data":"RequiresVerifiedAccount"}`))
+		}
+	}))
+	defer srv.Close()
+
+	m := NewPlayitManager(t.TempDir())
+	m.apiBase = srv.URL
+	m.agentSecret = "secret"
+
+	st := m.EnsureBedrockTunnel(19132)
+	if st.AutoSetupState != "needs_verification" {
+		t.Fatalf("expected needs_verification, got %q (%q)", st.AutoSetupState, st.AutoSetupMessage)
+	}
+	if st, _ := classifyTunnelCreateError("AgentNotSelfManaged"); st != "manual_required" {
+		t.Fatalf("expected manual_required for AgentNotSelfManaged, got %q", st)
+	}
+}
+
+func TestIsUDPPortInUse_AndReconnectResetOnStop(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("failed to bind test udp socket: %v", err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	if !isUDPPortInUse(port) {
+		_ = conn.Close()
+		t.Fatalf("expected port %d to be reported in use", port)
+	}
+	_ = conn.Close()
+	if isUDPPortInUse(port) {
+		t.Fatalf("expected port %d to be free after close", port)
+	}
+
+	m := NewPlayitManager(t.TempDir())
+	m.wantRunning = true
+	m.fatalStop = false
+	m.reconnectAttempt = 3
+	m.status.Reconnecting = true
+	m.status.ReconnectAttempt = 3
+	if err := m.Stop(); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	st := m.GetStatus()
+	if m.wantRunning || !m.fatalStop || st.Reconnecting || st.ReconnectAttempt != 0 || st.State != "stopped" {
+		t.Fatalf("expected reconnect state cleared on Stop, got want=%v fatal=%v status=%+v", m.wantRunning, m.fatalStop, st)
+	}
+	if reconnectDelay(1) != 2*time.Second || reconnectDelay(5) != 30*time.Second {
+		t.Fatalf("unexpected backoff schedule")
 	}
 }
